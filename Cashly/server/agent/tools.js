@@ -2,18 +2,14 @@ const supabase = require('../config/supabase');
 const PredictiveService = require('../services/PredictiveService');
 const SimulatorService = require('../services/SimulatorService');
 
-// Helper to get authenticated client
 const getClient = (params) => {
     const { token } = params || {};
     if (token && supabase.getAuthenticatedClient) {
-        // console.log('[Tools] Using Authenticated Client');
         return supabase.getAuthenticatedClient(token);
     }
-    console.log('[Tools] Using Anonymous Client (Warning: RLS may block data)');
-    return supabase; // Fallback to anon (will fail if RLS active)
+    return supabase;
 };
 
-// ... stub services ...
 const AutomationService = { suggestActions: async () => [] };
 const IntegrationService = { reconcileBank: async () => ({ reconciled: 0, mismatches: 0 }), estimateGST: async () => ({ netPayable: 0 }) };
 const IntelligenceService = { getRelationshipGraph: async () => ({ nodes: [], links: [] }), getDependencyRisk: async () => ({ status: 'Unknown', recommendation: '' }) };
@@ -22,179 +18,180 @@ const BehaviorService = { getDisciplineScore: async () => ({ score: 50, feedback
 const MemoryService = { getRelevantMemories: async () => [], getDecisionStyle: async () => ({ style: 'Balanced', description: '', adjustment: '' }) };
 const EnterpriseService = { detectFraud: async () => [] };
 
-// Helper to get array from result
 const getList = (res) => res.data || [];
 
-// Helper to resolve businessId (Auto-discovery)
+const toISO = (d) => {
+    if (!d) return null;
+    if (d instanceof Date) return isNaN(d) ? null : d.toISOString().split('T')[0];
+    const s = String(d).trim();
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dt = new Date(s);
+    return isNaN(dt) ? null : dt.toISOString().split('T')[0];
+};
+
 const resolveBusinessId = async (params) => {
     let { businessId, userId } = params || {};
     if (businessId && businessId !== 'undefined' && businessId !== 'null') return businessId;
-
     if (userId) {
-        console.log(`[Tools] BusinessID missing, auto-discovering for UserID: ${userId}`);
         const db = getClient(params);
         const { data } = await db.from('businesses').select('id').eq('user_id', userId).limit(1).maybeSingle();
-        if (data) {
-            console.log(`[Tools] Auto-discovered BusinessID: ${data.id}`);
-            return data.id;
-        }
+        if (data) return data.id;
     }
     return null;
 };
 
-// Tool: Get Sales Summary
+const getRangeStart = (range) => {
+    const now = new Date();
+    if (range === '30d' || range === '30days') {
+        const d = new Date(now);
+        d.setDate(d.getDate() - 30);
+        return d.toISOString().split('T')[0];
+    }
+    if (range === 'month') {
+        return new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0];
+    }
+    return null;
+};
+
 const getSalesData = async (params) => {
     const businessId = await resolveBusinessId(params);
     if (!businessId) return { error: 'Business ID required' };
     const db = getClient(params);
+    const range = params.range || '30d';
+    const rangeStart = getRangeStart(range);
+    const todayISO = new Date().toISOString().split('T')[0];
 
-    // Fetch ALL sales for accuracy, but only necessary columns to save bandwidth
-    const { data: sales, error } = await db.from('sales').select('amount, date').eq('business_id', businessId).order('date', { ascending: false });
-
+    let query = db.from('sales').select('amount, date').eq('business_id', businessId);
+    if (rangeStart) query = query.gte('date', rangeStart).lte('date', todayISO);
+    const { data: sales, error } = await query;
     if (error) return { error: error.message };
 
     const data = sales || [];
     const total = data.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
 
-    // Accurate Daily Average over full history
-    let avgDaily = 0;
-    if (data.length > 1) {
-        const lastDate = new Date(data[0].date); // Descending order, so 0 is latest
-        const firstDate = new Date(data[data.length - 1].date);
-        const diffDays = Math.max(1, Math.ceil((lastDate - firstDate) / (1000 * 60 * 60 * 24)));
-        avgDaily = Math.round(total / diffDays);
-    } else if (data.length === 1) {
-        avgDaily = data[0].amount;
-    }
-
-    // Smart Date Window (Match Frontend)
-    let referenceDate = new Date();
-    if (data.length > 0) {
-        const latestDate = new Date(Math.max(...data.map(s => new Date(s.date))));
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        if (latestDate < thirtyDaysAgo) referenceDate = latestDate;
-    }
-
-    const windowStart = new Date(referenceDate);
-    windowStart.setDate(windowStart.getDate() - 30);
-    const recentSales = data.filter(s => new Date(s.date) >= windowStart).reduce((s, i) => s + (Number(i.amount) || 0), 0);
+    const allRes = rangeStart
+        ? await db.from('sales').select('amount').eq('business_id', businessId)
+        : null;
+    const allTimeTotal = allRes
+        ? (allRes.data || []).reduce((s, r) => s + (Number(r.amount) || 0), 0)
+        : total;
 
     return {
         name: 'getSalesData',
         result: {
-            totalSales: total,
+            periodRevenue: total,
+            allTimeRevenue: allTimeTotal,
             transactionCount: data.length,
-            averageDaily: avgDaily,
-            recentSales,
-            formatted: `SALES SUMMARY:\n\n- Total (All-time): ₹${total.toLocaleString()}\n- Smart Window (30d): ₹${recentSales.toLocaleString()}\n- Daily Average: ₹${avgDaily.toLocaleString()}`
+            range,
+            formatted: `SALES (${range}): ₹${total.toLocaleString()} across ${data.length} transactions. All-time: ₹${allTimeTotal.toLocaleString()}`
         }
     };
 };
 
-// Tool: Get Expenses Summary with Averages
 const getExpensesData = async (params) => {
     const businessId = await resolveBusinessId(params);
     if (!businessId) return { error: 'Business ID required' };
     const db = getClient(params);
+    const range = params.range || '30d';
+    const rangeStart = getRangeStart(range);
+    const todayISO = new Date().toISOString().split('T')[0];
 
-    // Fetch ALL expenses for accuracy
-    const { data: expenses } = await db.from('expenses').select('amount, date, category').eq('business_id', businessId).order('date', { ascending: false });
+    let query = db.from('expenses').select('amount, date, category').eq('business_id', businessId);
+    if (rangeStart) query = query.gte('date', rangeStart).lte('date', todayISO);
+    const { data: expenses, error } = await query;
+    if (error) return { error: error.message };
+
     const data = expenses || [];
-
     const total = data.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
-    let avgDaily = 0;
-    if (data.length > 1) {
-        const lastDate = new Date(data[0].date);
-        const firstDate = new Date(data[data.length - 1].date);
-        const diffDays = Math.max(1, Math.ceil((lastDate - firstDate) / (1000 * 60 * 60 * 24)));
-        avgDaily = Math.round(total / diffDays);
-    } else if (data.length === 1) {
-        avgDaily = data[0].amount;
-    }
+    const allRes = rangeStart
+        ? await db.from('expenses').select('amount, category').eq('business_id', businessId)
+        : null;
+    const allData = allRes ? (allRes.data || []) : data;
+    const allTimeTotal = allData.reduce((s, r) => s + (Number(r.amount) || 0), 0);
 
-    // Smart Date Window
-    let referenceDate = new Date();
-    if (data.length > 0) {
-        const latestDate = new Date(Math.max(...data.map(e => new Date(e.date))));
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
-        if (latestDate < thirtyDaysAgo) referenceDate = latestDate;
-    }
-    const windowStart = new Date(referenceDate);
-    windowStart.setDate(windowStart.getDate() - 30);
-    const recentExpenses = data.filter(e => new Date(e.date) >= windowStart).reduce((s, i) => s + (Number(i.amount) || 0), 0);
-
-    // Identify top categories
     const catMap = {};
-    data.forEach(e => {
+    allData.forEach(e => {
         const cat = e.category || 'General';
         catMap[cat] = (catMap[cat] || 0) + (Number(e.amount) || 0);
     });
     const topCategories = Object.entries(catMap)
         .sort(([, a], [, b]) => b - a)
-        .slice(0, 3)
+        .slice(0, 5)
         .map(([category, amount]) => ({ category, amount }));
+
+    const thirtyDaysAgoISO = (() => { const d = new Date(); d.setDate(d.getDate() - 30); return d.toISOString().split('T')[0]; })();
+    const last30 = allData.filter(e => toISO(e.date) >= thirtyDaysAgoISO);
+    const dailyBurn30 = last30.reduce((s, r) => s + (Number(r.amount) || 0), 0) / 30;
 
     return {
         name: 'getExpensesData',
         result: {
-            totalExpenses: total,
+            periodExpenses: total,
+            allTimeExpenses: allTimeTotal,
             transactionCount: data.length,
-            averageDaily: avgDaily,
-            recentExpenses,
+            dailyBurn30,
             topCategories,
-            formatted: `EXPENSES SUMMARY:\n\n- Total (All-time): ₹${total.toLocaleString()}\n- Smart Window (30d): ₹${recentExpenses.toLocaleString()}\n- Daily Burn: ₹${avgDaily.toLocaleString()}`
+            range,
+            formatted: `EXPENSES (${range}): ₹${total.toLocaleString()} across ${data.length} transactions. Daily burn (30d): ₹${Math.round(dailyBurn30).toLocaleString()}. Top categories: ${topCategories.slice(0, 3).map(c => `${c.category} ₹${Math.round(c.amount).toLocaleString()}`).join(', ')}`
         }
     };
 };
 
-
-// Tool: Get Receivables - DETAILED
 const getReceivables = async (params) => {
     const businessId = await resolveBusinessId(params);
     if (!businessId) return { error: 'Business ID required' };
     const db = getClient(params);
-
-    const { data: receivables } = await db.from('receivables').select('*').eq('business_id', businessId);
-    const data = receivables || [];
-
-    // Normalize snake_case to camelCase logic inside loop
-    const mapped = data.map(r => ({
-        ...r,
-        amountDue: r.amount_due || r.amountDue,
-        expectedPaymentDate: r.expected_payment_date || r.expectedPaymentDate,
-        customerName: r.customer_name || r.customerName
-    }));
-
-    const total = mapped.reduce((sum, r) => sum + (r.amountDue || 0), 0);
     const now = new Date();
-    const overdue = mapped.filter(r => new Date(r.expectedPaymentDate) < now && r.status !== 'Paid');
-    const overdueAmount = overdue.reduce((sum, r) => sum + r.amountDue, 0);
+
+    const { data: receivables, error } = await db.from('receivables').select('*').eq('business_id', businessId);
+    if (error) return { error: error.message };
+
+    const data = receivables || [];
+    const pending = data.filter(r => r.status !== 'Paid');
+    const overdue = pending.filter(r => {
+        const iso = toISO(r.expected_payment_date);
+        return iso && new Date(iso) < now;
+    });
+
+    const pendingTotal = pending.reduce((sum, r) => sum + (Number(r.amount_due) || 0), 0);
+    const overdueTotal = overdue.reduce((sum, r) => sum + (Number(r.amount_due) || 0), 0);
+    const overdueCount = overdue.length;
+
+    const overdueList = overdue.map(r => {
+        const iso = toISO(r.expected_payment_date);
+        return {
+            name: r.customer_name || 'Unknown',
+            amount: Number(r.amount_due) || 0,
+            daysOverdue: Math.max(0, Math.floor((now - new Date(iso)) / 86400000)),
+            expectedDate: r.expected_payment_date
+        };
+    }).sort((a, b) => b.daysOverdue - a.daysOverdue);
 
     return {
         name: 'getReceivables',
         result: {
-            totalReceivables: total,
-            count: mapped.length,
-            overdueCount: overdue.length,
-            overdueAmount,
-            formatted: `RECEIVABLES:\n\n- Total Outstanding: ₹${total.toLocaleString()}\n- Overdue: ${overdue.length} invoices (₹${overdueAmount.toLocaleString()})`
+            pendingTotal,
+            overdueTotal,
+            overdueCount,
+            totalCount: data.length,
+            overdueList,
+            topOverdueClient: overdueList[0] || null,
+            formatted: `RECEIVABLES: Pending ₹${pendingTotal.toLocaleString()} total. Overdue: ${overdueCount} invoices totalling ₹${overdueTotal.toLocaleString()}. Top overdue: ${overdueList[0] ? `${overdueList[0].name} ₹${overdueList[0].amount.toLocaleString()} (${overdueList[0].daysOverdue}d overdue)` : 'None'}`
         }
     };
 };
 
-// Tool: Get Inventory Status
 const getInventoryData = async (params) => {
     const businessId = await resolveBusinessId(params);
     if (!businessId) return { error: 'Business ID required' };
     const db = getClient(params);
-
     const { data: inventory } = await db.from('inventory').select('*').eq('business_id', businessId);
     const data = inventory || [];
     const totalValue = data.reduce((sum, i) => sum + (i.total_cost || i.reorder_cost || 0), 0);
-
     return {
         name: 'getInventoryData',
         result: {
@@ -205,72 +202,69 @@ const getInventoryData = async (params) => {
     };
 };
 
-// Tool: Calculate Cash Flow
 const getCashFlow = async (params) => {
-    // Optimization: Use cached data if available from agent context
     let salesData = params.salesData;
-    if (!salesData) {
-        // console.log('[getCashFlow] Cache miss for SalesData, fetching...');
-        salesData = await getSalesData(params);
-    }
+    if (!salesData) salesData = await getSalesData(params);
 
     let expensesData = params.expensesData;
-    if (!expensesData) {
-        // console.log('[getCashFlow] Cache miss for ExpensesData, fetching...');
-        expensesData = await getExpensesData(params);
-    }
+    if (!expensesData) expensesData = await getExpensesData(params);
 
     if (salesData.error) return salesData;
 
-    const totalSales = salesData.result.totalSales || 0;
-    const totalExpenses = expensesData.result.totalExpenses || 0;
-    const netCashFlow = totalSales - totalExpenses;
-    const profitMargin = totalSales > 0 ? Math.round((netCashFlow / totalSales) * 100) : 0;
-    const status = netCashFlow > 0 ? 'Profitable' : 'Loss-making';
+    const businessId = await resolveBusinessId(params);
+    const db = getClient(params);
+    const { data: allSales } = await db.from('sales').select('amount').eq('business_id', businessId);
+    const { data: allExp } = await db.from('expenses').select('amount').eq('business_id', businessId);
+
+    const allTimeSales = (allSales || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const allTimeExpenses = (allExp || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const cashBalance = allTimeSales - allTimeExpenses;
+
+    const periodRevenue = salesData.result?.periodRevenue || 0;
+    const periodExpenses = expensesData.result?.periodExpenses || 0;
+    const netProfit = periodRevenue - periodExpenses;
+    const profitMargin = periodRevenue > 0 ? Math.round((netProfit / periodRevenue) * 100) : 0;
+    const dailyBurn30 = expensesData.result?.dailyBurn30 || 0;
+    const runwayDays = dailyBurn30 > 0 ? Math.max(0, Math.floor(cashBalance / dailyBurn30)) : 999;
+    const status = netProfit >= 0 ? 'Profitable' : 'Loss-making';
 
     return {
         name: 'getCashFlow',
         result: {
-            totalSales,
-            totalExpenses,
-            netCashFlow,
+            cashBalance,
+            periodRevenue,
+            periodExpenses,
+            netProfit,
             profitMargin,
+            dailyBurn30,
+            runwayDays,
             status,
-            formatted: `Cash Flow: ${status}. Net: ₹${netCashFlow.toLocaleString()} (${profitMargin}% margin).`
+            formatted: `CASH FLOW: Balance ₹${cashBalance.toLocaleString()} | Period Revenue ₹${periodRevenue.toLocaleString()} | Expenses ₹${periodExpenses.toLocaleString()} | Net ₹${netProfit.toLocaleString()} (${profitMargin}% margin) | Runway ${runwayDays} days`
         }
     };
 };
 
-// Tool: Create Alert
 const createAlert = async (params, type, title, message, severity = 'medium') => {
-    // legacy args: type, title, message..
-    // if called with object params:
     const t = params.type || type;
     const ti = params.title || title;
     const m = params.message || message;
     const s = params.severity || severity;
     const { businessId } = params || {};
     const db = getClient(params);
-
-    const { data, error } = await db.from('alerts').insert({
-        business_id: businessId, // Schema assumption
+    const { error } = await db.from('alerts').insert({
+        business_id: businessId,
         type: t,
         title: ti,
         message: m,
         severity: s,
         is_read: false
     }).select();
-
     return {
         name: 'createAlert',
-        result: {
-            success: !error,
-            formatted: error ? 'Failed to create alert' : `Alert created: ${ti}`
-        }
+        result: { success: !error, formatted: error ? 'Failed to create alert' : `Alert created: ${ti}` }
     };
 };
 
-// Tool: Analyze Risks
 const analyzeRisks = async (params) => {
     let cashFlow = params.cashFlowData;
     if (!cashFlow) cashFlow = await getCashFlow(params);
@@ -279,11 +273,14 @@ const analyzeRisks = async (params) => {
     if (!receivables) receivables = await getReceivables(params);
 
     const risks = [];
-    if (cashFlow.result?.netCashFlow < 0) {
-        risks.push({ title: 'Negative Cash Flow', description: 'Expenses exceed income.', level: 'critical' });
+    if ((cashFlow.result?.netProfit || 0) < 0) {
+        risks.push({ title: 'Negative Net Profit', description: `Period expenses exceed revenue by ₹${Math.abs(cashFlow.result?.netProfit || 0).toLocaleString()}.`, level: 'critical' });
     }
-    if (receivables.result?.overdueCount > 0) {
-        risks.push({ title: 'Overdue Payments', description: `${receivables.result.overdueCount} overdue invoices.`, level: 'high' });
+    if ((cashFlow.result?.runwayDays || 999) < 30 && (cashFlow.result?.runwayDays || 999) !== 999) {
+        risks.push({ title: 'Low Cash Runway', description: `Only ${cashFlow.result.runwayDays} days of cash remaining at current burn rate.`, level: 'critical' });
+    }
+    if ((receivables.result?.overdueCount || 0) > 0) {
+        risks.push({ title: 'Overdue Receivables', description: `${receivables.result.overdueCount} invoices overdue totalling ₹${receivables.result.overdueTotal?.toLocaleString()}.`, level: 'high' });
     }
 
     return {
@@ -291,131 +288,76 @@ const analyzeRisks = async (params) => {
         result: {
             riskCount: risks.length,
             risks,
-            formatted: risks.length > 0 ? `Found ${risks.length} risks.` : 'No significant risks detected.'
+            formatted: risks.length > 0 ? `RISKS: ${risks.map(r => `${r.title} (${r.level}): ${r.description}`).join(' | ')}` : 'No significant risks detected.'
         }
     };
 };
 
-// Tool: Get Forecast Data
 const getForecast = async (params) => {
     const businessId = await resolveBusinessId(params);
     let months = params.months || 3;
     const q = (params.query || '').toLowerCase();
 
-    // ⚡ SYNC UPGRADE: If frontend provided its high-fidelity forecast, reuse it!
-    // ONLY reuse if it's a general query without a specific duration requested
-    const hasSpecificDuration = q.match(/(\d+)\s*(month|year|day)s?/i) || q.includes('next year') || q.includes('next month');
-    if (params.forecastData && !hasSpecificDuration && (q.includes('forecast') || q.includes('predict') || q.includes('future'))) {
-        const fData = params.forecastData.data || params.forecastData;
-        if (Array.isArray(fData) && fData.length > 0) {
-            const ending = fData[fData.length - 1];
-            return {
-                name: 'getForecast',
-                result: {
-                    endingBalance: ending.predictedCashBalance || ending.balance,
-                    status: (ending.predictedCashBalance || ending.balance) > 0 ? 'Positive' : 'Need Cash',
-                    forecast: fData,
-                    formatted: `Forecast: Based on your live dashboard, I project an ending balance of ₹${(ending.predictedCashBalance || ending.balance).toLocaleString()}.`
-                }
-            };
-        }
-    }
-
-    // Parse duration from query
     const yearMatch = q.match(/(\d+)\s*years?/i);
     const monthMatch = q.match(/(\d+)\s*months?/i);
-
-    if (yearMatch) {
-        months = parseInt(yearMatch[1]) * 12;
-    } else if (monthMatch) {
-        months = parseInt(monthMatch[1]);
-    } else if (q.includes('next month') || q.includes('next 30 days')) {
-        months = 1;
-    } else if (q.includes('next year')) {
-        months = 12;
-    }
-
-    // Cap at 120 months (10 years)
+    if (yearMatch) months = parseInt(yearMatch[1]) * 12;
+    else if (monthMatch) months = parseInt(monthMatch[1]);
+    else if (q.includes('next month') || q.includes('next 30 days')) months = 1;
+    else if (q.includes('next year')) months = 12;
     if (months > 120) months = 120;
     if (months < 1) months = 1;
 
     if (!businessId) return { error: 'Business ID required' };
 
-    // Fetch base data
-    const salesRes = await getSalesData(params);
-    const expensesRes = await getExpensesData(params);
-
-    // HONESTY UPGRADE: Use "Recent Run Rate" (Last 90 Days) for accurate future prediction
-    // Historical all-time averages dilute recent growth or cuts.
-    const calculateRecentDailyAvg = (items, days = 90) => {
-        if (!items || items.length === 0) return 0;
-        const cutoff = new Date();
-        cutoff.setDate(cutoff.getDate() - days);
-
-        // Filter for recent items
-        const recentItems = items.filter(i => new Date(i.date) >= cutoff);
-        // If no recent data, fall back to all-time to avoid 0 projection
-        if (recentItems.length === 0) {
-            const total = items.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
-            // Estimate absolute day range
-            const first = new Date(items[items.length - 1].date);
-            const last = new Date(items[0].date);
-            const span = Math.max(1, (last - first) / (1000 * 60 * 60 * 24));
-            return Math.round(total / span);
-        }
-
-        const totalRecent = recentItems.reduce((sum, x) => sum + (Number(x.amount) || 0), 0);
-
-        // Smart Span Logic (Matches forecast.js / Dashboard Logic)
-        const dates = recentItems.map(i => new Date(i.date));
-        const span = dates.length > 0
-            ? Math.max(7, Math.ceil((new Date() - new Date(Math.min(...dates))) / (1000 * 60 * 60 * 24)))
-            : days;
-
-        return Math.round(totalRecent / Math.min(days, span));
-    };
-
-    // We need raw data for this, but getSalesData returns stats.
-    // Let's quickly re-fetch raw data efficiently or rely on the tool to provide it?
-    // The tools return 'result', not raw rows. 
-    // We must query DB directly here for maximum accuracy.
     const db = getClient(params);
-    const { data: rawSales } = await db.from('sales').select('amount, date').eq('business_id', businessId).gte('date', new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString());
-    const { data: rawExpenses } = await db.from('expenses').select('amount, date').eq('business_id', businessId).gte('date', new Date(Date.now() - 90 * 24 * 60 * 60 * 1000).toISOString());
+    const cutoff90 = new Date();
+    cutoff90.setDate(cutoff90.getDate() - 90);
+    const cutoff90ISO = cutoff90.toISOString().split('T')[0];
 
-    const avgDailySales = calculateRecentDailyAvg(rawSales, 90);
-    const avgDailyExpenses = calculateRecentDailyAvg(rawExpenses, 90);
+    const [salesAll, expAll, salesRecent, expRecent] = await Promise.all([
+        db.from('sales').select('amount').eq('business_id', businessId),
+        db.from('expenses').select('amount').eq('business_id', businessId),
+        db.from('sales').select('amount, date').eq('business_id', businessId).gte('date', cutoff90ISO),
+        db.from('expenses').select('amount, date').eq('business_id', businessId).gte('date', cutoff90ISO)
+    ]);
 
-    // Initial Balance: Sales - Expenses (All Time)
-    // We can use the totals from the tools we called earlier
-    let currentBalance = (salesRes.result?.totalSales || 0) - (expensesRes.result?.totalExpenses || 0);
+    const allTimeSales = (salesAll.data || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const allTimeExp = (expAll.data || []).reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const currentBalance = allTimeSales - allTimeExp;
+
+    const recentSalesList = salesRecent.data || [];
+    const recentExpList = expRecent.data || [];
+    const totalRecentSales = recentSalesList.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const totalRecentExp = recentExpList.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+    const avgDailySales = totalRecentSales / 90;
+    const avgDailyExpenses = totalRecentExp / 90;
 
     const days = months * 30;
     const interval = days > 90 ? 30 : 7;
-
     const forecast = [];
     const today = new Date();
 
     for (let i = 0; i <= days; i += interval) {
         const date = new Date(today);
         date.setDate(today.getDate() + i);
-        const projectedBalance = currentBalance + ((avgDailySales - avgDailyExpenses) * i);
-
         forecast.push({
             date: date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: days > 365 ? '2-digit' : undefined }),
-            balance: Math.round(projectedBalance)
+            balance: Math.round(currentBalance + ((avgDailySales - avgDailyExpenses) * i))
         });
     }
 
-    const endingBalance = currentBalance + (avgDailySales * days) - (avgDailyExpenses * days);
+    const endingBalance = Math.round(currentBalance + (avgDailySales - avgDailyExpenses) * days);
+    const dailyBurn30 = avgDailyExpenses;
+    const runwayDays = dailyBurn30 > 0 ? Math.max(0, Math.floor(currentBalance / dailyBurn30)) : 999;
 
     return {
         name: 'getForecast',
         result: {
-            endingBalance: Math.round(endingBalance),
+            endingBalance,
+            runwayDays,
             status: endingBalance > 0 ? 'Positive' : 'Need Cash',
-            forecast, // The array the frontend needs
-            formatted: `Forecast (${months} months): Expected closing balance around ₹${Math.round(endingBalance).toLocaleString()}`
+            forecast,
+            formatted: `FORECAST (${months}mo): Current balance ₹${currentBalance.toLocaleString()}, projected ₹${endingBalance.toLocaleString()} in ${months} months. Runway: ${runwayDays} days.`
         }
     };
 };
@@ -423,38 +365,26 @@ const getForecast = async (params) => {
 const predictPaymentDelays = async (params) => {
     const { businessId } = params || {};
     const db = getClient(params);
-    // This relies on refactored PredictiveService
     if (!PredictiveService.predictPaymentDelay) return { result: { formatted: 'Service unavailable' } };
-
     const { data: receivables } = await db.from('receivables').select('*').eq('business_id', businessId).neq('status', 'Paid');
     if (!receivables || receivables.length === 0) return { name: 'predictPaymentDelays', result: { formatted: 'No pending invoices' } };
-
-    // Just analyze first few for demo
     const predictions = [];
     for (const r of receivables.slice(0, 3)) {
         const p = await PredictiveService.predictPaymentDelay(businessId, r.customer_name || r.customerName);
         if (p.probability > 0.5) predictions.push(`${r.customer_name}: High risk`);
     }
-
     return {
         name: 'predictPaymentDelays',
-        result: {
-            predictions,
-            formatted: predictions.length > 0 ? `Delay Risks: ${predictions.join(', ')}` : 'Low delay risk detected.'
-        }
+        result: { predictions, formatted: predictions.length > 0 ? `Delay Risks: ${predictions.join(', ')}` : 'Low delay risk detected.' }
     };
 };
 
 const predictExpenseShocks = async (params) => {
     const { businessId } = params || {};
     const res = await PredictiveService.predictExpenseShocks(businessId);
-    return {
-        name: 'predictExpenseShocks',
-        result: { formatted: res.reason }
-    };
+    return { name: 'predictExpenseShocks', result: { formatted: res.reason } };
 };
 
-// Wrappers for stubbed services
 const suggestAutoActions = async (params) => ({ name: 'suggestAutoActions', result: { formatted: 'No auto-actions available.' } });
 const reconcileBank = async (params) => ({ name: 'reconcileBank', result: { formatted: 'Bank reconciliation unavailable.' } });
 const getGSTPlanning = async (params) => ({ name: 'getGSTPlanning', result: { formatted: 'GST planning module upgrading.' } });
@@ -504,15 +434,15 @@ const tools = {
 };
 
 const toolDescriptions = [
-    { name: 'getSalesData', description: 'Get sales summary' },
-    { name: 'getExpensesData', description: 'Get expenses summary' },
-    { name: 'getReceivables', description: 'Get receivables summary' },
+    { name: 'getSalesData', description: 'Get period sales/revenue summary and all-time total' },
+    { name: 'getExpensesData', description: 'Get period expenses summary with top categories and daily burn' },
+    { name: 'getReceivables', description: 'Get receivables with dynamic overdue detection (not status field)' },
     { name: 'getInventoryData', description: 'Get inventory summary' },
-    { name: 'getCashFlow', description: 'Get cash flow status' },
+    { name: 'getCashFlow', description: 'Get cash balance, period P&L, runway days' },
     { name: 'createAlert', description: 'Create alert' },
     { name: 'analyzeRisks', description: 'Analyze financial risks' },
-    { name: 'getForecast', description: 'Get cash forecast' },
-    { name: 'predictPaymentDelays', description: 'Predict delays' },
+    { name: 'getForecast', description: 'Get cash forecast projection' },
+    { name: 'predictPaymentDelays', description: 'Predict payment delays' },
     { name: 'predictExpenseShocks', description: 'Predict expense shocks' },
     { name: 'simulatePurchase', description: 'Simulate large purchase impact' }
 ];

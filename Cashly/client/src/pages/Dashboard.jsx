@@ -316,18 +316,14 @@ const Dashboard = () => {
 
             const newAnomalies = [];
 
-            if (notifs.overduePings && receivables.length > 0) {
-                const today = new Date();
-                const overdue = receivables.filter(r => r.status !== 'Paid' && new Date(r.due_date) < today);
-                if (overdue.length > 0) {
-                    newAnomalies.push({
-                        id: 'overdue', type: 'expense', title: 'Overdue Receivables',
-                        message: `${overdue.length} invoice(s) have passed their due date.`,
-                        amount: overdue.reduce((sum, r) => sum + (Number(r.amount) || 0), 0),
-                        severity: 'danger', icon: '💸',
-                        solution: 'Follow up with these clients immediately to improve cash flow.'
-                    });
-                }
+            if (notifs.overduePings && financialMetrics.overdueCount > 0) {
+                newAnomalies.push({
+                    id: 'overdue', type: 'expense', title: 'Overdue Receivables',
+                    message: `${financialMetrics.overdueCount} invoice(s) have passed their due date.`,
+                    amount: financialMetrics.overdueTotal,
+                    severity: 'danger', icon: '💸',
+                    solution: 'Follow up with these clients immediately to improve cash flow.'
+                });
             }
 
             if (notifs.systemUpdates && expenses.length > 0) {
@@ -400,15 +396,22 @@ const Dashboard = () => {
                 businessId,
                 currentCash: financialMetrics.cashBalance,
                 systemContext: aiGroundingPayload,
+                range: dateRange === '30days' ? '30d' : dateRange,
                 metrics: {
+                    cashBalance: financialMetrics.cashBalance,
                     burnRate: financialMetrics.dailyBurn,
+                    dailyBurn30: financialMetrics.dailyBurn,
                     salesCount: financialMetrics.salesCount,
                     expensesCount: financialMetrics.expensesCount,
+                    totalSales: financialMetrics.totalRevenue,
                     totalRevenue: financialMetrics.totalRevenue,
                     totalExpenses: financialMetrics.totalExpenses,
                     netProfit: financialMetrics.netProfit,
                     profitMargin: financialMetrics.profitMargin,
                     runwayDays: financialMetrics.runwayDays,
+                    overdueTotal: financialMetrics.overdueTotal,
+                    overdueCount: financialMetrics.overdueCount,
+                    pendingTotal: financialMetrics.pendingTotal,
                     anomalyCount: anomalies.length,
                 }
             });
@@ -505,10 +508,6 @@ const Dashboard = () => {
 
         currentY = doc.lastAutoTable.finalY + 12;
 
-        // Prognosis (Cash & Runway)
-        const currentCash = financialMetrics.cashBalance;
-        const runwayDays = forecast?.runwayDays !== undefined ? (forecast.runwayDays > 1000 ? '365+' : forecast.runwayDays) : (financialMetrics.dailyBurn > 0 ? Math.floor(currentCash / financialMetrics.dailyBurn) : '365+');
-
         doc.setFontSize(14);
         doc.setTextColor(15, 23, 42);
         doc.text('II. Prognosis & Runway', 14, currentY);
@@ -517,9 +516,9 @@ const Dashboard = () => {
             startY: currentY + 4,
             head: [['Metric', 'Observation']],
             body: [
-                ['Current Cash Balance', pdfFormatCurrency(currentCash)],
-                ['Estimated Cash Runway', `${runwayDays} Days`],
-                ['Average Burn Rate', pdfFormatCurrency(metrics.burnRate) + ' / month']
+                ['Current Cash Balance', pdfFormatCurrency(financialMetrics.cashBalance)],
+                ['Estimated Cash Runway', `${financialMetrics.runwayDays} Days`],
+                ['Daily Burn Rate', pdfFormatCurrency(financialMetrics.dailyBurn) + ' / day']
             ],
             theme: 'plain',
             styles: { font: 'Roboto', fontSize: 10, cellPadding: 4, textColor: [50, 50, 50] },
@@ -698,7 +697,7 @@ const Dashboard = () => {
     }
 
     const currentCash = financialMetrics.cashBalance;
-    const runwayDays = forecast?.runwayDays !== undefined ? (forecast.runwayDays > 1000 ? '365+' : forecast.runwayDays) : (financialMetrics.dailyBurn > 0 ? Math.floor(currentCash / financialMetrics.dailyBurn) : '365+');
+    const runwayDays = financialMetrics.runwayDays;
 
     // Calculate REAL Forecast Accuracy based on historical volatility (Coefficient of Variation)
     const calculateAccuracyRate = () => {

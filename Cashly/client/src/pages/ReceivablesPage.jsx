@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext } from 'react';
+import { useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import {
@@ -17,102 +17,53 @@ import {
     CheckCircle2
 } from 'lucide-react';
 import { cn } from '../lib/utils';
-// import { motion as Motion, AnimatePresence } from 'framer-motion';
-// import api from '../api/axios';
-import { supabase } from '../lib/supabase';
-import AuthContext from '../contexts/AuthContext';
+import { useFinancialData } from '../contexts/FinancialDataContext';
 import Sidebar from '../components/Sidebar';
 import { formatCurrency, formatDate } from '../lib/formatters';
 
+const toISO = (d) => {
+    if (!d) return null;
+    if (d instanceof Date) return isNaN(d) ? null : d.toISOString().split('T')[0];
+    const s = String(d).trim();
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dt = new Date(s);
+    return isNaN(dt) ? null : dt.toISOString().split('T')[0];
+};
 
 const ReceivablesPage = () => {
-    const { selectedBusiness } = useContext(AuthContext);
+    const { rawReceivables, metrics, isLoading: loading } = useFinancialData();
     const navigate = useNavigate();
-    const [receivables, setReceivables] = useState([]);
-    const [stats, setStats] = useState({ total: 0, overdue: 0, pending: 0 });
-    const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
-    const [dailyBurn, setDailyBurn] = useState(0);
 
-    useEffect(() => {
-        const fetchData = async () => {
-            if (!selectedBusiness) return;
-            try {
-                // Parallel fetch from Supabase
-                const [recRes, expRes] = await Promise.all([
-                    supabase.from('receivables').select('*').eq('business_id', selectedBusiness.id),
-                    supabase.from('expenses').select('*').eq('business_id', selectedBusiness.id)
-                ]);
+    const receivables = useMemo(() => (rawReceivables || []).map(r => ({
+        ...r,
+        amountDue: Number(r.amount_due || r.amountDue || 0),
+        customerName: r.customer_name || r.customerName || 'Unknown',
+        customerPhoto: r.customer_photo || r.customerPhoto,
+        customerEmail: r.customer_email || r.customerEmail,
+        customerPhone: r.customer_phone || r.customerPhone,
+        invoiceDate: r.invoice_date || r.invoiceDate,
+        status: r.status
+            ? r.status.charAt(0).toUpperCase() + r.status.slice(1).toLowerCase()
+            : 'Pending',
+    })), [rawReceivables]);
 
-                if (recRes.error) throw recRes.error;
-                if (expRes.error) throw expRes.error;
-
-                const receivablesData = recRes.data || [];
-                const expensesData = expRes.data || [];
-
-                setReceivables(receivablesData);
-
-                // Stats calculation
-                // receivablesData.reduce((sum, r) => sum + r.amount_due, 0); // Removed unused total
-                // wait, sql schema said amount_due. JS used amountDue. Let's assume Supabase returns snake_case by default 
-                // BUT commonly js client might NOT convert unless configured.
-                // Let's standardise on what the schema said: amount_due. 
-                // However, the React code uses `amountDue`.
-                // I should map snake_case to camelCase OR update the React code.
-                // Updating React code is safer.
-
-                // Let's map it here to avoid changing all JSX
-                const mappedReceivables = receivablesData.map(r => ({
-                    ...r,
-                    amountDue: Number(r.amount_due || r.amountDue || 0),
-                    customerName: r.customer_name || r.customerName || 'Unknown',
-                    customerPhoto: r.customer_photo || r.customerPhoto,
-                    customerEmail: r.customer_email || r.customerEmail,
-                    customerPhone: r.customer_phone || r.customerPhone,
-                    invoiceDate: r.invoice_date || r.invoiceDate,
-                    // Normalise status to Title Case for consistent comparisons
-                    status: r.status
-                        ? r.status.charAt(0).toUpperCase() + r.status.slice(1).toLowerCase()
-                        : 'Pending',
-                }));
-
-                setReceivables(mappedReceivables);
-
-                const recTotal  = mappedReceivables.reduce((sum, r) => sum + r.amountDue, 0);
-                const overdue   = mappedReceivables.filter(r => r.status === 'Overdue').reduce((sum, r) => sum + r.amountDue, 0);
-                const pending   = mappedReceivables.filter(r => r.status === 'Pending').reduce((sum, r) => sum + r.amountDue, 0);
-
-                // Collection velocity = percentage of receivables that are Paid
-                const paidCount  = mappedReceivables.filter(r => r.status === 'Paid').length;
-                const totalCount = mappedReceivables.length || 1;
-                const velocity   = Math.round((paidCount / totalCount) * 100);
-
-                setStats({ total: recTotal, overdue, pending, velocity });
-
-                // Daily burn from actual expense date span
-                const expDates = expensesData.map(e => new Date(e.date)).filter(d => !isNaN(d));
-                const expSpan  = expDates.length >= 2
-                    ? Math.max(1, Math.round((Math.max(...expDates) - Math.min(...expDates)) / 86_400_000))
-                    : 30;
-                const totalExp = expensesData.reduce((sum, e) => sum + Number(e.amount || 0), 0);
-                setDailyBurn(expSpan > 0 ? totalExp / expSpan : 2500);
-
-
-            } catch (error) {
-                console.error('Error fetching data:', error);
-            }
-            setLoading(false);
-        };
-        fetchData();
-    }, [selectedBusiness]);
+    const velocity = useMemo(() => {
+        if (receivables.length === 0) return 0;
+        const paidCount = receivables.filter(r => r.status === 'Paid').length;
+        return Math.round((paidCount / receivables.length) * 100);
+    }, [receivables]);
 
     const filteredReceivables = receivables.filter(r =>
         r.customerName.toLowerCase().includes(searchTerm.toLowerCase())
     );
 
     const calculateRunwayBoost = (amount) => {
-        if (dailyBurn <= 0) return 0;
-        return Math.round(amount / dailyBurn);
+        if (!metrics?.dailyBurn || metrics.dailyBurn <= 0) return 0;
+        return Math.round(amount / metrics.dailyBurn);
     };
 
     return (
@@ -168,10 +119,10 @@ const ReceivablesPage = () => {
                                 <Wallet className="w-12 h-12 text-blue-500" />
                             </div>
                             <h3 className="text-xs font-bold text-blue-400 uppercase tracking-widest mb-2">Total Receivable</h3>
-                            <div className="text-3xl font-bold text-white mb-1">{formatCurrency(stats.total)}</div>
+                            <div className="text-3xl font-bold text-white mb-1">{formatCurrency(!loading ? metrics.pendingTotal : 0)}</div>
                             <div className="flex items-center gap-2 mt-4 text-xs text-blue-400 bg-blue-500/10 w-fit px-2 py-1 rounded-lg">
                                 <Zap className="w-3 h-3" />
-                                <span>+{calculateRunwayBoost(stats.total)} Days Runway Boost</span>
+                                <span>+{calculateRunwayBoost(!loading ? metrics.pendingTotal : 0)} Days Runway Boost</span>
                             </div>
                         </motion.div>
 
@@ -185,7 +136,7 @@ const ReceivablesPage = () => {
                                 <AlertTriangle className="w-12 h-12 text-red-500" />
                             </div>
                             <h3 className="text-xs font-bold text-red-400 uppercase tracking-widest mb-2">Overdue Assets</h3>
-                            <div className="text-3xl font-bold text-white mb-1">{formatCurrency(stats.overdue)}</div>
+                            <div className="text-3xl font-bold text-white mb-1">{formatCurrency(!loading ? metrics.overdueTotal : 0)}</div>
                             <div className="mt-4 text-xs text-white/40">Immediate reclamation advised.</div>
                         </motion.div>
 
@@ -199,11 +150,11 @@ const ReceivablesPage = () => {
                                 <TrendingUp className="w-12 h-12 text-indigo-400" />
                             </div>
                             <h3 className="text-xs font-bold text-indigo-300 uppercase tracking-widest mb-2">Collection Velocity</h3>
-                            <div className="text-3xl font-bold text-white mb-3">{stats.velocity ?? 0}% <span className="text-sm font-normal text-white/50">Collected</span></div>
+                            <div className="text-3xl font-bold text-white mb-3">{velocity}% <span className="text-sm font-normal text-white/50">Collected</span></div>
                             <div className="h-2 w-full bg-black/40 rounded-full overflow-hidden">
                                 <motion.div
                                     initial={{ width: 0 }}
-                                    animate={{ width: `${stats.velocity ?? 0}%` }}
+                                    animate={{ width: `${velocity}%` }}
                                     transition={{ duration: 1, ease: "easeOut" }}
                                     className="h-full bg-indigo-500 rounded-full"
                                 />
@@ -251,7 +202,9 @@ const ReceivablesPage = () => {
                             >
                                 {filteredReceivables.map((r, idx) => {
                                     const runwayBoost = calculateRunwayBoost(r.amountDue);
-                                    const isOverdue = r.status === 'Overdue';
+                                    const dueISO = toISO(r.expected_payment_date || r.expectedPaymentDate);
+                                    const isOverdue = r.status !== 'Paid' && dueISO && new Date(dueISO) < new Date();
+                                    const displayStatus = isOverdue ? 'Overdue' : r.status;
 
                                     return (
                                         <motion.div
@@ -287,7 +240,7 @@ const ReceivablesPage = () => {
                                                             ? "bg-red-500/10 border-red-500/20 text-red-400"
                                                             : "bg-emerald-500/10 border-emerald-500/20 text-emerald-400"
                                                     )}>
-                                                        {r.status}
+                                                        {displayStatus}
                                                     </div>
                                                 </div>
 

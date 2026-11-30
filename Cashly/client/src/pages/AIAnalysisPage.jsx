@@ -22,6 +22,8 @@ const AIAnalysisPage = () => {
     const { selectedBusiness } = useContext(AuthContext);
     const {
         metrics: financialMetrics,
+        dateRange,
+        isLoading: financialLoading,
         aiGroundingPayload,
     } = useFinancialData();
     const [loading, setLoading] = useState(false);
@@ -61,22 +63,10 @@ const AIAnalysisPage = () => {
                 ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
                 : (thisWeek > 0 ? 100 : 0);
 
-            // ── Real inflow opportunity: soonest pending receivable ──
-            const { data: recData } = await supabase
-                .from('receivables')
-                .select('customer_name, amount_due, expected_payment_date, invoice_date')
-                .eq('business_id', businessId)
-                .neq('status', 'Paid')
-                .order('expected_payment_date', { ascending: true })
-                .limit(1);
-
-            const nextRec = recData?.[0];
-            const inflowOpportunity = nextRec ? {
-                customerName: nextRec.customer_name || 'Unknown',
-                daysOverdue: Math.floor(
-                    (Date.now() - new Date(nextRec.expected_payment_date || nextRec.invoice_date)) / 86400000
-                ),
-                amountDue: Number(nextRec.amount_due || 0)
+            const inflowOpportunity = financialMetrics.topOverdueClient ? {
+                customerName: financialMetrics.topOverdueClient.name,
+                daysOverdue: financialMetrics.topOverdueClient.daysOverdue,
+                amountDue: financialMetrics.topOverdueClient.amount
             } : null;
 
             setSituation({
@@ -85,9 +75,9 @@ const AIAnalysisPage = () => {
                 status:             sit.status || 'Unknown',
                 insights:           sit.insights || [],
                 components:         sit.components || {},
-                cashBalance:        sit.cashBalance ?? financialMetrics.cashBalance,
-                runway:             sit.runway ?? financialMetrics.runwayDays,
-                dailyBurn:          sit.dailyBurn ?? financialMetrics.dailyBurn,
+                cashBalance:        financialMetrics.cashBalance,
+                runway:             financialMetrics.runwayDays,
+                dailyBurn:          financialMetrics.dailyBurn,
                 inflowOpportunity,
                 velocity:           { change: velocityChange, trend: velocityChange > 0 ? 'up' : 'down' },
                 telemetry:          { latency: latencyMs, load: Math.min(100, Math.round((latencyMs / 30))) }
@@ -109,7 +99,7 @@ const AIAnalysisPage = () => {
                 telemetry: { latency: 0, load: 0 }
             });
         }
-    }, [selectedBusiness, financialMetrics.cashBalance, financialMetrics.runwayDays, financialMetrics.dailyBurn]);
+    }, [selectedBusiness, financialMetrics.cashBalance, financialMetrics.runwayDays, financialMetrics.dailyBurn, financialMetrics.topOverdueClient]);
 
     useEffect(() => {
         let isMounted = true;
@@ -169,15 +159,22 @@ const AIAnalysisPage = () => {
                 businessId: selectedBusiness?._id || selectedBusiness?.id,
                 currentCash: financialMetrics.cashBalance,
                 systemContext: aiGroundingPayload,
+                range: dateRange === '30days' ? '30d' : dateRange,
                 metrics: {
+                    cashBalance: financialMetrics.cashBalance,
                     totalSales: financialMetrics.totalRevenue,
+                    totalRevenue: financialMetrics.totalRevenue,
                     totalExpenses: financialMetrics.totalExpenses,
                     netProfit: financialMetrics.netProfit,
                     profitMargin: financialMetrics.profitMargin,
                     totalReceivables: financialMetrics.totalReceivables,
+                    pendingTotal: financialMetrics.pendingTotal,
+                    overdueTotal: financialMetrics.overdueTotal,
+                    overdueCount: financialMetrics.overdueCount,
                     salesCount: financialMetrics.salesCount,
                     expensesCount: financialMetrics.expensesCount,
                     burnRate: financialMetrics.dailyBurn,
+                    dailyBurn30: financialMetrics.dailyBurn,
                     runwayDays: financialMetrics.runwayDays,
                 },
                 situation
@@ -484,7 +481,7 @@ const AIAnalysisPage = () => {
                                 </div>
                                 <div className="p-4 rounded-2xl bg-white/5 border border-white/10 relative overflow-hidden group">
                                     <div className="relative z-10">
-                                        <p className="text-[40px] font-black leading-tight tracking-tighter text-white">{(situation.runway ?? financialMetrics.runwayDays) >= 365 ? '365+' : (situation.runway ?? financialMetrics.runwayDays)}<span className="text-sm font-bold text-white/40 ml-2 uppercase tracking-widest">Days Runway</span></p>
+                                        <p className="text-[40px] font-black leading-tight tracking-tighter text-white">{!financialLoading ? financialMetrics.runwayDays : '—'}<span className="text-sm font-bold text-white/40 ml-2 uppercase tracking-widest">Days Runway</span></p>
                                         <div className="mt-2 flex items-center gap-4 border-t border-white/5 pt-3">
                                             <div>
                                                 <p className="text-[10px] text-white/40 uppercase font-bold">Cash Balance</p>

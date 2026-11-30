@@ -330,11 +330,10 @@ const getSituationRoomData = async (req, res) => {
             burnDivisor = 7;
         }
 
-        // Parallel Fetch
         const [salesAll, expensesAll, receivablesPending] = await Promise.all([
             db.from('sales').select('amount, date').eq('business_id', businessId),
             db.from('expenses').select('amount, date').eq('business_id', businessId),
-            db.from('receivables').select('*').eq('business_id', businessId).eq('status', 'Pending')
+            db.from('receivables').select('*').eq('business_id', businessId).neq('status', 'Paid')
         ]);
 
         if (salesAll.error) throw salesAll.error;
@@ -379,12 +378,15 @@ const getSituationRoomData = async (req, res) => {
         // 3. Next Event (Always global / future looking)
         let nextEvent = null;
         const overdue = receivablesPending.data
-            .filter(r => new Date(r.expected_payment_date) < now)
-            .sort((a, b) => b.amount_due - a.amount_due);
+            .filter(r => {
+                const iso = toISO(r.expected_payment_date);
+                return iso && new Date(iso) < now;
+            })
+            .sort((a, b) => (Number(b.amount_due) || 0) - (Number(a.amount_due) || 0));
 
         if (overdue.length > 0) {
             const top = overdue[0];
-            const days = Math.floor((now - new Date(top.expected_payment_date)) / (1000 * 60 * 60 * 24));
+            const days = Math.max(0, Math.floor((now - new Date(toISO(top.expected_payment_date))) / (1000 * 60 * 60 * 24)));
             nextEvent = {
                 title: `Collect from ${top.customer_name}`,
                 subtitle: `${days} days overdue`,
@@ -421,6 +423,112 @@ const getSituationRoomData = async (req, res) => {
     }
 };
 
+const toISO = (d) => {
+    if (!d) return null;
+    if (d instanceof Date) return isNaN(d) ? null : d.toISOString().split('T')[0];
+    const s = String(d).trim();
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dt = new Date(s);
+    return isNaN(dt) ? null : dt.toISOString().split('T')[0];
+};
+
+const getSummary = async (req, res) => {
+    try {
+        const { businessId, range = '30d' } = req.query;
+        if (!businessId) return res.status(400).json({ message: 'Business ID required' });
+
+        const db = getDbClient(req);
+        const now = new Date();
+        const todayISO = now.toISOString().split('T')[0];
+
+        const [salesRes, expRes, recRes] = await Promise.all([
+            db.from('sales').select('amount, date').eq('business_id', businessId),
+            db.from('expenses').select('amount, date, category').eq('business_id', businessId),
+            db.from('receivables').select('amount_due, expected_payment_date, status, customer_name').eq('business_id', businessId)
+        ]);
+
+        if (salesRes.error) throw salesRes.error;
+        if (expRes.error) throw expRes.error;
+        if (recRes.error) throw recRes.error;
+
+        const allSales = salesRes.data || [];
+        const allExpenses = expRes.data || [];
+        const allReceivables = recRes.data || [];
+
+        const cashBalance = allSales.reduce((s, r) => s + (Number(r.amount) || 0), 0)
+            - allExpenses.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
+        let periodStart;
+        if (range === '30d' || range === '30days') {
+            periodStart = new Date(now);
+            periodStart.setDate(now.getDate() - 30);
+        } else if (range === 'month') {
+            periodStart = new Date(now.getFullYear(), now.getMonth(), 1);
+        } else {
+            const allDates = [
+                ...allSales.map(s => toISO(s.date)),
+                ...allExpenses.map(e => toISO(e.date))
+            ].filter(Boolean).sort();
+            periodStart = allDates.length > 0 ? new Date(allDates[0]) : new Date(0);
+        }
+        const periodStartISO = periodStart.toISOString().split('T')[0];
+
+        const periodSales = allSales.filter(s => toISO(s.date) >= periodStartISO && toISO(s.date) <= todayISO);
+        const periodExpenses = allExpenses.filter(e => toISO(e.date) >= periodStartISO && toISO(e.date) <= todayISO);
+
+        const periodRevenue = periodSales.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const periodExpensesTotal = periodExpenses.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const netProfit = periodRevenue - periodExpensesTotal;
+        const profitMargin = periodRevenue > 0 ? Number(((netProfit / periodRevenue) * 100).toFixed(1)) : 0;
+
+        const thirtyDaysAgoISO = (() => { const d = new Date(now); d.setDate(d.getDate() - 30); return d.toISOString().split('T')[0]; })();
+        const last30Expenses = allExpenses
+            .filter(e => toISO(e.date) >= thirtyDaysAgoISO)
+            .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+        const dailyBurn30 = last30Expenses / 30;
+        const runwayDays = dailyBurn30 > 0 ? Math.max(0, Math.floor(cashBalance / dailyBurn30)) : 999;
+
+        const overdue = allReceivables.filter(r => {
+            const iso = toISO(r.expected_payment_date);
+            return r.status !== 'Paid' && iso && new Date(iso) < now;
+        });
+        const pending = allReceivables.filter(r => r.status !== 'Paid');
+        const overdueTotal = overdue.reduce((s, r) => s + (Number(r.amount_due) || 0), 0);
+        const pendingTotal = pending.reduce((s, r) => s + (Number(r.amount_due) || 0), 0);
+        const overdueCount = overdue.length;
+
+        const topOverdue = overdue.sort((a, b) => (Number(b.amount_due) || 0) - (Number(a.amount_due) || 0))[0];
+        const topOverdueClient = topOverdue ? {
+            name: topOverdue.customer_name || 'Unknown',
+            amount: Number(topOverdue.amount_due) || 0,
+            daysOverdue: Math.max(0, Math.floor((now - new Date(toISO(topOverdue.expected_payment_date))) / 86400000))
+        } : null;
+
+        res.status(200).json({
+            range,
+            cashBalance,
+            periodRevenue,
+            periodExpenses: periodExpensesTotal,
+            netProfit,
+            profitMargin,
+            dailyBurn30,
+            runwayDays,
+            pendingTotal,
+            overdueTotal,
+            overdueCount,
+            topOverdueClient,
+            salesCount: allSales.length,
+            expensesCount: allExpenses.length
+        });
+    } catch (error) {
+        console.error('[getSummary] Error:', error);
+        res.status(500).json({ message: error.message });
+    }
+};
+
 module.exports = {
     getSales,
     getExpenses,
@@ -431,5 +539,6 @@ module.exports = {
     getRecentTransactions,
     getDailyProfit,
     getDataStats,
-    getSituationRoomData
+    getSituationRoomData,
+    getSummary
 };

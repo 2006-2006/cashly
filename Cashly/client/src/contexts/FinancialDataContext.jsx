@@ -2,55 +2,56 @@ import { createContext, useContext, useState, useEffect, useCallback, useMemo, u
 import { supabase } from '../lib/supabase';
 import AuthContext from './AuthContext';
 
-// ─── Single Source of Truth for ALL financial metrics ───────────────────────
-// Every page (Dashboard, AI Analysis, Charts) MUST consume this context
-// instead of running independent Supabase queries or duplicate math.
-
 const FinancialDataContext = createContext(null);
 
-// ── Date range helpers ──────────────────────────────────────────────────────
+const toISO = (d) => {
+    if (!d) return null;
+    if (d instanceof Date) return isNaN(d) ? null : d.toISOString().split('T')[0];
+    const s = String(d).trim();
+    const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+    if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+    const dt = new Date(s);
+    return isNaN(dt) ? null : dt.toISOString().split('T')[0];
+};
+
 const getDateBoundaries = (filter, sales, expenses) => {
     const now = new Date();
     let startDate;
     const endDate = now;
 
     if (filter === '30days' || filter === '30d') {
-        startDate = new Date();
+        startDate = new Date(now);
         startDate.setDate(now.getDate() - 30);
     } else if (filter === '90d') {
-        startDate = new Date();
+        startDate = new Date(now);
         startDate.setDate(now.getDate() - 90);
     } else if (filter === 'month') {
         startDate = new Date(now.getFullYear(), now.getMonth(), 1);
     } else {
-        // 'all' — use earliest date in dataset
         const allDates = [
-            ...sales.map(s => new Date(s.date)),
-            ...expenses.map(e => new Date(e.date))
-        ].filter(d => !isNaN(d));
-        startDate = allDates.length > 0 ? new Date(Math.min(...allDates)) : new Date(0);
+            ...sales.map(s => toISO(s.date)),
+            ...expenses.map(e => toISO(e.date))
+        ].filter(Boolean).sort();
+        startDate = allDates.length > 0 ? new Date(allDates[0]) : new Date(0);
     }
 
     return { startDate, endDate };
 };
 
 export const FinancialDataProvider = ({ children }) => {
-    const { user, selectedBusiness } = useContext(AuthContext);
+    const { selectedBusiness } = useContext(AuthContext);
 
-    // ── Raw data from Supabase ──────────────────────────────────────────
     const [rawSales, setRawSales] = useState([]);
     const [rawExpenses, setRawExpenses] = useState([]);
     const [rawReceivables, setRawReceivables] = useState([]);
     const [isLoading, setIsLoading] = useState(true);
     const [lastFetchTime, setLastFetchTime] = useState(0);
-
-    // ── Shared filter state ─────────────────────────────────────────────
     const [dateRange, setDateRange] = useState('30days');
 
-    // Prevent duplicate fetches
     const fetchLock = useRef(false);
 
-    // ── Core data fetch (single Supabase round-trip) ────────────────────
     const fetchFinancialData = useCallback(async () => {
         if (!selectedBusiness?.id || fetchLock.current) return;
         fetchLock.current = true;
@@ -75,40 +76,36 @@ export const FinancialDataProvider = ({ children }) => {
         }
     }, [selectedBusiness?.id]);
 
-    // ── Trigger fetch on business change ─────────────────────────────────
     useEffect(() => {
         fetchFinancialData();
     }, [fetchFinancialData]);
 
-    // ── Cache invalidation trigger for Upload page ──────────────────────
     const refreshFinancialData = useCallback(() => {
-        fetchLock.current = false; // reset lock so fetch can proceed
+        fetchLock.current = false;
         return fetchFinancialData();
     }, [fetchFinancialData]);
 
-    // ── Computed metrics (recalculated when raw data or dateRange change) ─
     const computedMetrics = useMemo(() => {
         const sales = rawSales;
         const expenses = rawExpenses;
         const receivables = rawReceivables;
-
         const hasRealData = sales.length > 0 || expenses.length > 0;
 
-        // ── All-time Cash Balance ───────────────────────────────────────
         const allTimeRevenue = sales.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
         const allTimeExpenses = expenses.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
         const cashBalance = allTimeRevenue - allTimeExpenses;
 
-        // ── Filtered period metrics ─────────────────────────────────────
         const { startDate, endDate } = getDateBoundaries(dateRange, sales, expenses);
+        const startISO = toISO(startDate);
+        const endISO = toISO(endDate);
 
         const filteredSales = sales.filter(s => {
-            const d = new Date(s.date);
-            return d >= startDate && d <= endDate;
+            const d = toISO(s.date);
+            return d && d >= startISO && d <= endISO;
         });
         const filteredExpenses = expenses.filter(e => {
-            const d = new Date(e.date);
-            return d >= startDate && d <= endDate;
+            const d = toISO(e.date);
+            return d && d >= startISO && d <= endISO;
         });
 
         const totalRevenue = filteredSales.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
@@ -116,22 +113,21 @@ export const FinancialDataProvider = ({ children }) => {
         const netProfit = totalRevenue - totalExpenses;
         const profitMargin = totalRevenue > 0 ? Number(((netProfit / totalRevenue) * 100).toFixed(1)) : 0;
 
-        // ── Daily Burn (last 30 days of expenses / 30) ──────────────────
         const thirtyDaysAgo = new Date();
         thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+        const thirtyDaysAgoISO = toISO(thirtyDaysAgo);
         const last30DaysExpenses = expenses
-            .filter(e => new Date(e.date) >= thirtyDaysAgo)
+            .filter(e => {
+                const d = toISO(e.date);
+                return d && d >= thirtyDaysAgoISO;
+            })
             .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
         const dailyBurn = last30DaysExpenses / 30;
+        const runwayDays = dailyBurn > 0 ? Math.max(0, Math.floor(cashBalance / dailyBurn)) : 999;
 
-        // ── Runway Days ─────────────────────────────────────────────────
-        const runwayDays = dailyBurn > 0 ? Math.min(999, Math.floor(cashBalance / dailyBurn)) : 999;
-
-        // ── Period span in days (for telemetry) ─────────────────────────
         const msPerDay = 1000 * 60 * 60 * 24;
         const daysInPeriod = Math.max(1, Math.ceil((endDate - startDate) / msPerDay));
 
-        // ── Trend vs previous period ────────────────────────────────────
         let prevStartDate = new Date(startDate);
         if (dateRange === '30days' || dateRange === '30d') {
             prevStartDate.setDate(prevStartDate.getDate() - 30);
@@ -141,85 +137,101 @@ export const FinancialDataProvider = ({ children }) => {
         } else {
             prevStartDate = new Date(0);
         }
+        const prevStartISO = toISO(prevStartDate);
 
-        const prevSales = sales.filter(s => { const d = new Date(s.date); return d >= prevStartDate && d < startDate; });
-        const prevExp = expenses.filter(e => { const d = new Date(e.date); return d >= prevStartDate && d < startDate; });
+        const prevSales = sales.filter(s => { const d = toISO(s.date); return d && d >= prevStartISO && d < startISO; });
+        const prevExp = expenses.filter(e => { const d = toISO(e.date); return d && d >= prevStartISO && d < startISO; });
         const prevRev = prevSales.reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
         const prevExpTotal = prevExp.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
         const salesTrend = prevRev > 0 ? Math.round(((totalRevenue - prevRev) / prevRev) * 100) : 0;
         const expensesTrend = prevExpTotal > 0 ? Math.round(((totalExpenses - prevExpTotal) / prevExpTotal) * 100) : 0;
 
-        // ── Record counts ───────────────────────────────────────────────
         const salesCount = sales.length;
         const expensesCount = expenses.length;
         const totalRecords = salesCount + expensesCount;
 
-        // ── Receivables ─────────────────────────────────────────────────
-        const totalReceivables = receivables
-            .filter(r => r.status !== 'Paid')
-            .reduce((sum, r) => sum + (Number(r.amount_due || r.amount) || 0), 0);
+        const now = new Date();
+        const pendingReceivables = receivables.filter(r => r.status !== 'Paid');
+        const overdueReceivables = pendingReceivables.filter(r => {
+            const due = r.expected_payment_date || r.expectedPaymentDate;
+            const iso = toISO(due);
+            return iso && new Date(iso) < now;
+        });
+
+        const overdueTotal = overdueReceivables.reduce((sum, r) => sum + (Number(r.amount_due || r.amount) || 0), 0);
+        const pendingTotal = pendingReceivables.reduce((sum, r) => sum + (Number(r.amount_due || r.amount) || 0), 0);
+        const overdueCount = overdueReceivables.length;
+        const topOverdueSorted = [...overdueReceivables].sort((a, b) => (Number(b.amount_due || b.amount) || 0) - (Number(a.amount_due || a.amount) || 0));
+        const topOverdueClient = topOverdueSorted[0] ? {
+            name: topOverdueSorted[0].customer_name || topOverdueSorted[0].customerName || 'Unknown',
+            amount: Number(topOverdueSorted[0].amount_due || topOverdueSorted[0].amount) || 0,
+            daysOverdue: Math.max(0, Math.floor((now - new Date(toISO(topOverdueSorted[0].expected_payment_date || topOverdueSorted[0].expectedPaymentDate))) / msPerDay))
+        } : null;
 
         return {
             hasRealData,
-            // All-time
             cashBalance,
             allTimeRevenue,
             allTimeExpenses,
-            // Filtered period
             totalRevenue,
             totalExpenses,
             netProfit,
             profitMargin,
-            // Burn & Runway
             dailyBurn,
             runwayDays,
-            // Trends
             salesTrend,
             expensesTrend,
-            // Counts
             salesCount,
             expensesCount,
             totalRecords,
-            totalReceivables,
-            // Period metadata
+            totalReceivables: pendingTotal,
+            pendingTotal,
+            overdueTotal,
+            overdueCount,
+            topOverdueClient,
             daysInPeriod,
             startDate,
             endDate,
-            // Filtered arrays (for charts)
             filteredSales,
             filteredExpenses,
         };
     }, [rawSales, rawExpenses, rawReceivables, dateRange]);
 
-    // ── AI Grounding Payload ────────────────────────────────────────────
-    // Pre-formatted string injected into every AI request to prevent
-    // the LLM from inventing or recalculating financial figures.
     const aiGroundingPayload = useMemo(() => {
         const m = computedMetrics;
-        const rangeName = dateRange === '30days' || dateRange === '30d' ? 'Past 30 Days'
-            : dateRange === '90d' ? 'Past 90 Days'
-            : dateRange === 'month' ? 'This Month'
-            : 'All Time';
+        const rangeName = dateRange === '30days' || dateRange === '30d' ? '30d'
+            : dateRange === '90d' ? '90d'
+            : dateRange === 'month' ? 'month'
+            : 'all';
 
-        return `System Context: [Active Period: ${rangeName} | Cash Balance: ₹${Math.round(m.cashBalance).toLocaleString('en-IN')} | Revenue: ₹${Math.round(m.totalRevenue).toLocaleString('en-IN')} | Expenses: ₹${Math.round(m.totalExpenses).toLocaleString('en-IN')} | Net Profit: ₹${Math.round(m.netProfit).toLocaleString('en-IN')} | Margin: ${m.profitMargin}% | Daily Burn: ₹${Math.round(m.dailyBurn).toLocaleString('en-IN')} | Runway: ${m.runwayDays} days | Records: ${m.totalRecords}]`;
+        return `SUMMARY_JSON:${JSON.stringify({
+            range: rangeName,
+            cashBalance: Math.round(m.cashBalance),
+            periodRevenue: Math.round(m.totalRevenue),
+            periodExpenses: Math.round(m.totalExpenses),
+            netProfit: Math.round(m.netProfit),
+            profitMargin: m.profitMargin,
+            dailyBurn30: Math.round(m.dailyBurn),
+            runwayDays: m.runwayDays,
+            pendingTotal: Math.round(m.pendingTotal),
+            overdueTotal: Math.round(m.overdueTotal),
+            overdueCount: m.overdueCount,
+            topOverdueClient: m.topOverdueClient,
+            salesCount: m.salesCount,
+            expensesCount: m.expensesCount
+        })}`;
     }, [computedMetrics, dateRange]);
 
     const value = useMemo(() => ({
-        // Raw arrays (for charts, forecast, notifications — still computed locally)
         rawSales,
         rawExpenses,
         rawReceivables,
-        // Canonical computed metrics
         metrics: computedMetrics,
-        // Shared filter
         dateRange,
         setDateRange,
-        // Loading
         isLoading,
         lastFetchTime,
-        // Cache invalidation
         refreshFinancialData,
-        // AI grounding
         aiGroundingPayload,
     }), [rawSales, rawExpenses, rawReceivables, computedMetrics, dateRange, isLoading, lastFetchTime, refreshFinancialData, aiGroundingPayload]);
 
@@ -237,4 +249,3 @@ export const useFinancialData = () => {
 };
 
 export default FinancialDataContext;
-

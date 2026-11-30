@@ -105,7 +105,7 @@ const getInsights = async (req, res) => {
 // Natural language Q&A
 const askQuestion = async (req, res) => {
     try {
-        const { query, businessId, currentCash, metrics, situation } = req.body;
+        const { query, businessId, currentCash, metrics, situation, systemContext, range } = req.body;
 
         let token = null;
         if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
@@ -115,17 +115,17 @@ const askQuestion = async (req, res) => {
 
         if (businessId && req.user) await checkBusinessAccess(req.user, businessId, db);
 
-        // Create fresh agent instance for this request
         const agent = new CashlyAgent();
 
-        // Delegate to advance reasoning agent
         const result = await agent.run(query, {
             businessId,
             userId: req.user?.id,
             currentCash,
-            token, // Pass token for RLS
-            metrics, // Essential for sub-5ms path
-            situation // Essential for sub-5ms path
+            token,
+            metrics,
+            situation,
+            systemContext,
+            range: range || '30d'
         });
 
         res.status(200).json({
@@ -171,7 +171,7 @@ const explainRisk = async (req, res) => {
 const handleGeneralQuery = async (req, res) => {
     console.log(`[AI] Request received: "${req.body.query}"`);
     try {
-        const { query, businessId, metrics, situation } = req.body;
+        const { query, businessId, metrics, situation, systemContext, range } = req.body;
         let token = null;
         if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
             token = req.headers.authorization.split(' ')[1];
@@ -180,8 +180,10 @@ const handleGeneralQuery = async (req, res) => {
             businessId,
             userId: req.user?.id,
             token,
-            metrics, // Essential for sub-5ms path
-            situation // Essential for sub-5ms path
+            metrics,
+            situation,
+            systemContext,
+            range: range || '30d'
         });
 
         return res.json({
@@ -292,7 +294,7 @@ const getSituationData = async (req, res) => {
         const [salesRes, expRes, recRes] = await Promise.all([
             db.from('sales').select('amount, date').eq('business_id', businessId),
             db.from('expenses').select('amount, date').eq('business_id', businessId),
-            db.from('receivables').select('*').eq('business_id', businessId).eq('status', 'Pending')
+            db.from('receivables').select('*').eq('business_id', businessId).neq('status', 'Paid')
         ]);
 
         const sales = salesRes.data || [];

@@ -6,17 +6,19 @@ import {
 import { Sidebar } from '../components/Sidebar';
 import { formatCurrency, formatDate } from '../lib/formatters';
 import AuthContext from '../contexts/AuthContext';
+import { useFinancialData } from '../contexts/FinancialDataContext';
 import { supabase } from '../lib/supabase';
 
 const ExpensesPage = () => {
     const { selectedBusiness } = useContext(AuthContext);
+    const { metrics, isLoading: metricsLoading } = useFinancialData();
     const [expenses, setExpenses] = useState([]);
     const [filteredExpenses, setFilteredExpenses] = useState([]);
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
-    const [sortBy, setSortBy] = useState('newest'); // 'newest', 'oldest', 'highest', 'lowest'
+    const [sortBy, setSortBy] = useState('newest');
     const [categoryFilter, setCategoryFilter] = useState('all');
     const LIMIT = 100;
 
@@ -126,15 +128,9 @@ const ExpensesPage = () => {
         document.body.removeChild(link);
     };
 
-    const totalExpenses = expenses.reduce((sum, exp) => sum + Number(exp.amount || 0), 0);
-
-    // Daily average based on actual data span, not a hardcoded 30
-    const expDates = expenses.map(e => new Date(e.date)).filter(d => !isNaN(d));
-    const spanDays = expDates.length >= 2
-        ? Math.max(1, Math.round((Math.max(...expDates) - Math.min(...expDates)) / 86_400_000))
-        : 30;
-    const avgDailyExpense = spanDays > 0 ? totalExpenses / spanDays : 0;
-
+    const totalExpenses = !metricsLoading ? metrics.totalExpenses : 0;
+    const avgDailyExpense = !metricsLoading ? metrics.dailyBurn : 0;
+    const totalExpensesCount = !metricsLoading ? metrics.expensesCount : 0;
     const uniqueCategories = [...new Set(expenses.map(e => e.category).filter(Boolean))];
 
 
@@ -180,7 +176,7 @@ const ExpensesPage = () => {
                             </div>
                             <div className="space-y-1">
                                 <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">Transactions</p>
-                                <div className="text-3xl font-bold text-white tracking-tight">{expenses.length}</div>
+                                <div className="text-3xl font-bold text-white tracking-tight">{totalExpensesCount}</div>
                             </div>
                             <div className="space-y-1">
                                 <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">Categories</p>

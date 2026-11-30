@@ -8,18 +8,20 @@ import {
 } from 'lucide-react';
 import { supabase } from '../lib/supabase';
 import AuthContext from '../contexts/AuthContext';
+import { useFinancialData } from '../contexts/FinancialDataContext';
 import { Sidebar } from '../components/Sidebar';
 import { formatCurrency, formatDate } from '../lib/formatters';
 
 const IncomePage = () => {
     const { selectedBusiness } = useContext(AuthContext);
+    const { metrics, isLoading: metricsLoading } = useFinancialData();
     const [sales, setSales] = useState([]);
     const [filteredSales, setFilteredSales] = useState([]);
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
-    const [sortBy, setSortBy] = useState('newest'); // 'newest', 'oldest', 'highest', 'lowest'
+    const [sortBy, setSortBy] = useState('newest');
     const LIMIT = 100;
 
     const fetchSales = useCallback(async (isInitial = true) => {
@@ -117,16 +119,9 @@ const IncomePage = () => {
         document.body.removeChild(link);
     };
 
-    const totalIncome = sales.reduce((sum, sale) => sum + Number(sale.amount || 0), 0);
-
-    // Daily average based on actual data span (not a hardcoded 30)
-    const saleDates = sales.map(s => new Date(s.date)).filter(d => !isNaN(d));
-    const spanDays = saleDates.length >= 2
-        ? Math.max(1, Math.round((Math.max(...saleDates) - Math.min(...saleDates)) / 86_400_000))
-        : 30;
-    const avgDailyIncome = spanDays > 0 ? totalIncome / spanDays : 0;
-
-    // Count distinct, non-null payment channels
+    const totalIncome = !metricsLoading ? metrics.totalRevenue : 0;
+    const avgDailyIncome = !metricsLoading ? (metrics.totalRevenue / Math.max(1, metrics.daysInPeriod || 30)) : 0;
+    const totalSalesCount = !metricsLoading ? metrics.salesCount : 0;
     const uniqueStreams = new Set(sales.map(s => s.paymentType || s.payment_type).filter(Boolean)).size;
 
     const getPaymentColor = (type) => {
@@ -157,7 +152,7 @@ const IncomePage = () => {
                         </div>
                         <div className="relative z-10">
                             <h1 className="text-3xl font-black text-white tracking-tight mb-2">Revenue Analytics</h1>
-                            <p className="text-sm text-indigo-200/60 font-medium">Tracking {sales.length} verified income sources</p>
+                            <p className="text-sm text-indigo-200/60 font-medium">Tracking {totalSalesCount} verified income sources</p>
                         </div>
 
                         <div className="grid grid-cols-2 md:grid-cols-4 gap-6 mt-10 relative z-10">
@@ -171,7 +166,7 @@ const IncomePage = () => {
                             </div>
                             <div className="space-y-1">
                                 <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">Transactions</p>
-                                <div className="text-3xl font-bold text-white tracking-tight">{sales.length}</div>
+                                <div className="text-3xl font-bold text-white tracking-tight">{totalSalesCount}</div>
                             </div>
                             <div className="space-y-1">
                                 <p className="text-[10px] font-bold text-white/40 uppercase tracking-widest">Channels</p>

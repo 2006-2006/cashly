@@ -11,7 +11,8 @@ const {
     getDailyProfit,
     getDataStats,
     getSituationRoomData,
-    getRecentTransactions
+    getRecentTransactions,
+    getSummary
 } = require('../controllers/dataController');
 
 router.get('/sales', protect, getSales);
@@ -24,5 +25,7 @@ router.get('/recent-transactions', protect, getRecentTransactions);
 router.get('/daily-profit', protect, getDailyProfit);
 router.get('/stats', protect, getDataStats);
 router.get('/situation', protect, getSituationRoomData);
+
+router.get('/summary', protect, getSummary);
 
 module.exports = router;
