@@ -1,4 +1,4 @@
-import { useState, useEffect, useContext, useCallback } from 'react';
+import { useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
     TrendingDown, Zap, Search, Download, AlertCircle, RefreshCw
@@ -21,6 +21,7 @@ const ExpensesPage = () => {
     const [sortBy, setSortBy] = useState('newest');
     const [categoryFilter, setCategoryFilter] = useState('all');
     const LIMIT = 100;
+    const offsetRef = useRef(0);
 
     const fetchExpenses = useCallback(async (isInitial = true) => {
         if (!selectedBusiness?.id) {
@@ -30,11 +31,15 @@ const ExpensesPage = () => {
             return;
         }
 
-        if (isInitial) setLoading(true);
-        else setLoadingMore(true);
+        if (isInitial) {
+            setLoading(true);
+            offsetRef.current = 0;
+        } else {
+            setLoadingMore(true);
+        }
 
         try {
-            const currentCount = isInitial ? 0 : expenses.length;
+            const currentCount = isInitial ? 0 : offsetRef.current;
             const { data, error } = await supabase
                 .from('expenses')
                 .select('*')
@@ -44,25 +49,24 @@ const ExpensesPage = () => {
 
             if (error) throw error;
 
+            const rows = data || [];
+            offsetRef.current = currentCount + rows.length;
+
             if (isInitial) {
-                setExpenses(data || []);
-                setFilteredExpenses(data || []);
+                setExpenses(rows);
+                setFilteredExpenses(rows);
             } else {
-                setExpenses(prev => [...prev, ...(data || [])]);
+                setExpenses(prev => [...prev, ...rows]);
             }
 
-            if (!data || data.length < LIMIT) {
-                setHasMore(false);
-            } else {
-                setHasMore(true);
-            }
+            setHasMore(rows.length === LIMIT);
         } catch (error) {
             console.error('Error fetching expenses:', error);
         } finally {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [selectedBusiness, expenses.length]);
+    }, [selectedBusiness?.id]);
 
     const loadMore = () => {
         if (!loadingMore && hasMore) {

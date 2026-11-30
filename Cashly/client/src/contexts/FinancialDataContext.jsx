@@ -53,7 +53,11 @@ export const FinancialDataProvider = ({ children }) => {
     const fetchLock = useRef(false);
 
     const fetchFinancialData = useCallback(async () => {
-        if (!selectedBusiness?.id || fetchLock.current) return;
+        if (!selectedBusiness?.id) {
+            setIsLoading(false);
+            return;
+        }
+        if (fetchLock.current) return;
         fetchLock.current = true;
         setIsLoading(true);
 

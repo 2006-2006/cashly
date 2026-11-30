@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext, useCallback, useRef } from 'react';
 import { motion } from 'framer-motion';
 import {
     LayoutDashboard, Wallet, TrendingUp, TrendingDown,
@@ -23,14 +23,24 @@ const IncomePage = () => {
     const [searchTerm, setSearchTerm] = useState('');
     const [sortBy, setSortBy] = useState('newest');
     const LIMIT = 100;
+    const offsetRef = useRef(0);
 
     const fetchSales = useCallback(async (isInitial = true) => {
-        if (!selectedBusiness) return;
-        if (isInitial) setLoading(true);
-        else setLoadingMore(true);
+        if (!selectedBusiness?.id) {
+            setSales([]);
+            setFilteredSales([]);
+            setLoading(false);
+            return;
+        }
+        if (isInitial) {
+            setLoading(true);
+            offsetRef.current = 0;
+        } else {
+            setLoadingMore(true);
+        }
 
         try {
-            const currentCount = isInitial ? 0 : sales.length;
+            const currentCount = isInitial ? 0 : offsetRef.current;
             const { data, error } = await supabase
                 .from('sales')
                 .select('*')
@@ -40,25 +50,24 @@ const IncomePage = () => {
 
             if (error) throw error;
 
+            const rows = data || [];
+            offsetRef.current = currentCount + rows.length;
+
             if (isInitial) {
-                setSales(data || []);
-                setFilteredSales(data || []);
+                setSales(rows);
+                setFilteredSales(rows);
             } else {
-                setSales(prev => [...prev, ...(data || [])]);
+                setSales(prev => [...prev, ...rows]);
             }
 
-            if (!data || data.length < LIMIT) {
-                setHasMore(false);
-            } else {
-                setHasMore(true);
-            }
+            setHasMore(rows.length === LIMIT);
         } catch (error) {
             console.error('Error fetching sales:', error);
         } finally {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [selectedBusiness, sales.length]);
+    }, [selectedBusiness?.id]);
 
     const loadMore = () => {
         if (!loadingMore && hasMore) {

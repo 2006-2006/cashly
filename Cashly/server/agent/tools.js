@@ -65,7 +65,7 @@ const getSalesData = async (params) => {
     const todayISO = new Date().toISOString().split('T')[0];
 
     let query = db.from('sales').select('amount, date').eq('business_id', businessId);
-    if (rangeStart) query = query.gte('date', rangeStart).lte('date', todayISO);
+    if (rangeStart) query = query.gte('date', rangeStart).lte('date', `${todayISO}T23:59:59.999Z`);
     const { data: sales, error } = await query;
     if (error) return { error: error.message };
 
@@ -100,7 +100,7 @@ const getExpensesData = async (params) => {
     const todayISO = new Date().toISOString().split('T')[0];
 
     let query = db.from('expenses').select('amount, date, category').eq('business_id', businessId);
-    if (rangeStart) query = query.gte('date', rangeStart).lte('date', todayISO);
+    if (rangeStart) query = query.gte('date', rangeStart).lte('date', `${todayISO}T23:59:59.999Z`);
     const { data: expenses, error } = await query;
     if (error) return { error: error.message };
 
@@ -108,7 +108,7 @@ const getExpensesData = async (params) => {
     const total = data.reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
     const allRes = rangeStart
-        ? await db.from('expenses').select('amount, category').eq('business_id', businessId)
+        ? await db.from('expenses').select('amount, category, date').eq('business_id', businessId)
         : null;
     const allData = allRes ? (allRes.data || []) : data;
     const allTimeTotal = allData.reduce((s, r) => s + (Number(r.amount) || 0), 0);

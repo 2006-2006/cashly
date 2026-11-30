@@ -213,9 +213,25 @@ const Dashboard = () => {
         }
     }, []);
 
+    const toISO = (d) => {
+        if (!d) return null;
+        if (d instanceof Date) return isNaN(d) ? null : d.toISOString().split('T')[0];
+        const s = String(d).trim();
+        const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+        const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+        if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
+        const dt = new Date(s);
+        return isNaN(dt) ? null : dt.toISOString().split('T')[0];
+    };
+
     // ─── Derive charts, forecast, notifications from SSOT context data ──────────
     useEffect(() => {
-        if (financialLoading || !selectedBusiness) return;
+        if (financialLoading) return;
+        if (!selectedBusiness) {
+            setIsLoading(false);
+            return;
+        }
 
         const sales = rawSales;
         const expenses = rawExpenses;
@@ -244,12 +260,12 @@ const Dashboard = () => {
             }
 
             filteredSales.forEach(s => {
-                const dateKey = new Date(s.date).toISOString().split('T')[0];
-                if (dailyData[dateKey]) dailyData[dateKey].revenue += (Number(s.amount) || 0);
+                const dateKey = toISO(s.date);
+                if (dateKey && dailyData[dateKey]) dailyData[dateKey].revenue += (Number(s.amount) || 0);
             });
             filteredExpenses.forEach(e => {
-                const dateKey = new Date(e.date).toISOString().split('T')[0];
-                if (dailyData[dateKey]) dailyData[dateKey].expenses += (Number(e.amount) || 0);
+                const dateKey = toISO(e.date);
+                if (dateKey && dailyData[dateKey]) dailyData[dateKey].expenses += (Number(e.amount) || 0);
             });
             Object.values(dailyData).forEach(d => { d.net = d.revenue - d.expenses; });
 
@@ -705,7 +721,8 @@ const Dashboard = () => {
         
         const dailyFlows = {};
         [...rawSales.map(s => ({...s, type: 'in'})), ...rawExpenses.map(e => ({...e, type: 'out'}))].forEach(txn => {
-            const dateStr = new Date(txn.date).toISOString().split('T')[0];
+            const dateStr = toISO(txn.date);
+            if (!dateStr) return;
             if (!dailyFlows[dateStr]) dailyFlows[dateStr] = 0;
             dailyFlows[dateStr] += txn.type === 'in' ? Number(txn.amount) : -Number(txn.amount);
         });
