@@ -172,15 +172,17 @@ class CashlyAgent {
             q.includes(' and ') || q.includes(' also ');
         if (isMultiPart) return null;
 
-        if (q === 'revenue' || q === 'sales' || q === 'income' || q === 'total sales' || q === 'total revenue' || q === 'total income') {
+        const cleanQ = q.replace(/[?!.,]/g, '').trim();
+
+        if (cleanQ === 'revenue' || cleanQ === 'sales' || cleanQ === 'income' || cleanQ === 'total sales' || cleanQ === 'total revenue' || cleanQ === 'total income' || cleanQ === 'what is my revenue' || cleanQ === 'whats my revenue') {
             return {
-                response: `## 📈 Total Revenue\n\nYour total revenue is **₹${(metrics.totalSales || metrics.periodRevenue || 0).toLocaleString('en-IN')}** across **${metrics.salesCount || 0}** transactions.`,
+                response: `## 📈 Total Revenue\n\nYour total revenue is **₹${(metrics.totalSales || metrics.totalRevenue || metrics.periodRevenue || 0).toLocaleString('en-IN')}** across **${metrics.salesCount || 0}** transactions.`,
                 steps: [{ id: 1, type: 'fast', message: 'Instant Retrieval from Cache' }],
                 duration: '0.0s', toolsUsed: [], classification: { category: 'Revenue', tone: 'Precise' }, isFastPath: true
             };
         }
 
-        if (q === 'expenses' || q === 'cost' || q === 'total expenses') {
+        if (cleanQ === 'expenses' || cleanQ === 'cost' || cleanQ === 'total expenses' || cleanQ === 'what are my expenses') {
             return {
                 response: `## 📉 Total Expenses\n\nYour total expenses are **₹${(metrics.totalExpenses || metrics.periodExpenses || 0).toLocaleString('en-IN')}** across **${metrics.expensesCount || 0}** transactions.`,
                 steps: [{ id: 1, type: 'fast', message: 'Instant Retrieval from Cache' }],
@@ -188,7 +190,7 @@ class CashlyAgent {
             };
         }
 
-        if (q === 'net profit' || q === 'profit') {
+        if (cleanQ === 'net profit' || cleanQ === 'profit' || cleanQ === 'what is my net profit' || cleanQ === 'whats my net profit' || cleanQ === 'how is my profit margin' || cleanQ === 'profit margin') {
             const netProfit = metrics.netProfit || 0;
             const isProfitable = netProfit >= 0;
             return {
@@ -198,7 +200,7 @@ class CashlyAgent {
             };
         }
 
-        if (q === 'cash balance' || q === 'balance' || q === 'what is my cash balance') {
+        if (cleanQ === 'cash balance' || cleanQ === 'balance' || cleanQ === 'what is my cash balance' || cleanQ === 'whats my cash balance') {
             const bal = metrics.cashBalance || metrics.currentCash || 0;
             return {
                 response: `## 💰 Cash Balance\n\nYour current cash balance (all-time sales minus expenses) is **₹${bal.toLocaleString('en-IN')}**.`,
@@ -207,7 +209,16 @@ class CashlyAgent {
             };
         }
 
-        if (q === 'runway' || q === 'cash runway' || q === 'what is my cash runway' || q === 'how many days of runway') {
+        if (cleanQ === 'burn rate' || cleanQ === 'daily burn' || cleanQ === 'what is my burn rate' || cleanQ === 'whats my burn rate') {
+            const burn = metrics.burnRate || metrics.dailyBurn30 || metrics.dailyBurn || 0;
+            return {
+                response: `## 🔥 Daily Burn Rate\n\nYour 30-day average daily burn rate is **₹${Math.round(burn).toLocaleString('en-IN')}/day**.`,
+                steps: [{ id: 1, type: 'fast', message: 'Instant Retrieval from Cache' }],
+                duration: '0.0s', toolsUsed: [], classification: { category: 'Burn Rate', tone: 'Precise' }, isFastPath: true
+            };
+        }
+
+        if (cleanQ === 'runway' || cleanQ === 'cash runway' || cleanQ === 'what is my cash runway' || cleanQ === 'whats my cash runway' || cleanQ === 'how many days of runway') {
             const runway = metrics.runwayDays ?? 999;
             const burn = metrics.burnRate || metrics.dailyBurn30 || metrics.dailyBurn || 0;
             return {
@@ -246,17 +257,34 @@ class CashlyAgent {
             this.addStep('planning', `Tools selected: ${toolsToRun.join(', ')}`);
 
             const toolResults = {};
-            for (const toolName of toolsToRun) {
-                this.addStep('execution', `Fetching ${toolName}...`);
-                const result = await this.executeTool(toolName, this.context);
-                toolResults[toolName] = result;
-                if (result && result.result) {
-                    if (toolName === 'getSalesData') this.context.salesData = result;
-                    if (toolName === 'getExpensesData') this.context.expensesData = result;
-                    if (toolName === 'getCashFlow') this.context.cashFlowData = result;
-                    if (toolName === 'getReceivables') this.context.receivablesData = result;
-                }
-                this.addStep('execution', `✓ ${toolName} complete`);
+            const dependentTools = new Set(['getCashFlow', 'analyzeRisks']);
+            const baseTools = toolsToRun.filter(t => !dependentTools.has(t));
+            const postTools = toolsToRun.filter(t => dependentTools.has(t));
+
+            if (baseTools.length > 0) {
+                const baseOutputs = await Promise.all(baseTools.map(t => this.executeTool(t, this.context)));
+                baseTools.forEach((toolName, i) => {
+                    const result = baseOutputs[i];
+                    toolResults[toolName] = result;
+                    if (result?.result) {
+                        if (toolName === 'getSalesData') this.context.salesData = result;
+                        if (toolName === 'getExpensesData') this.context.expensesData = result;
+                        if (toolName === 'getReceivables') this.context.receivablesData = result;
+                    }
+                    this.addStep('execution', `✓ ${toolName} complete`);
+                });
+            }
+
+            if (postTools.length > 0) {
+                const postOutputs = await Promise.all(postTools.map(t => this.executeTool(t, this.context)));
+                postTools.forEach((toolName, i) => {
+                    const result = postOutputs[i];
+                    toolResults[toolName] = result;
+                    if (result?.result && toolName === 'getCashFlow') {
+                        this.context.cashFlowData = result;
+                    }
+                    this.addStep('execution', `✓ ${toolName} complete`);
+                });
             }
 
             this.addStep('generation', 'Generating analysis...');
@@ -384,16 +412,23 @@ ${toolContext}
         }
 
         if (q.includes('profit') || q.includes('why') || q.includes('negative')) {
-            if (cashFlow) {
-                const profitable = cashFlow.netProfit >= 0;
-                return `## 💰 Profitability Analysis\n\nYour business is **${profitable ? 'Profitable ✅' : 'Loss-Making ⚠️'}** in this period.\n\n- **Revenue:** ₹${cashFlow.periodRevenue.toLocaleString('en-IN')}\n- **Expenses:** ₹${cashFlow.periodExpenses.toLocaleString('en-IN')}\n- **Net Profit:** ₹${cashFlow.netProfit.toLocaleString('en-IN')} (${cashFlow.profitMargin}% margin)\n\n${!profitable ? `> Expenses exceed revenue by ₹${Math.abs(cashFlow.netProfit).toLocaleString('en-IN')}. Review top expense categories to identify cuts.` : `> Healthy margin. Continue managing costs to protect profitability.`}`;
-            }
+            const rev = metrics?.totalRevenue ?? metrics?.totalSales ?? cashFlow?.periodRevenue ?? 0;
+            const exp = metrics?.totalExpenses ?? cashFlow?.periodExpenses ?? 0;
+            const net = metrics?.netProfit ?? cashFlow?.netProfit ?? (rev - exp);
+            const margin = metrics?.profitMargin ?? cashFlow?.profitMargin ?? 0;
+            const profitable = net >= 0;
+            return `## 💰 Profitability Analysis\n\nYour business is **${profitable ? 'Profitable ✅' : 'Loss-Making ⚠️'}** in this period.\n\n- **Revenue:** ₹${Math.round(rev).toLocaleString('en-IN')}\n- **Expenses:** ₹${Math.round(exp).toLocaleString('en-IN')}\n- **Net Profit:** ₹${Math.round(net).toLocaleString('en-IN')} (${margin}% margin)\n\n${!profitable ? `> Expenses exceed revenue by ₹${Math.abs(Math.round(net)).toLocaleString('en-IN')}. Review top expense categories to identify cuts.` : `> Healthy margin. Continue managing costs to protect profitability.`}`;
         }
 
         if (q.includes('cash flow') || q.includes('cashflow') || q.includes('how is my business')) {
-            if (cashFlow) {
-                return `## 💰 Cash Flow\n\n- **Cash Balance:** ₹${cashFlow.cashBalance.toLocaleString('en-IN')}\n- **Period Revenue:** ₹${cashFlow.periodRevenue.toLocaleString('en-IN')}\n- **Period Expenses:** ₹${cashFlow.periodExpenses.toLocaleString('en-IN')}\n- **Net Profit:** ₹${cashFlow.netProfit.toLocaleString('en-IN')} (${cashFlow.profitMargin}%)\n- **Daily Burn:** ₹${Math.round(cashFlow.dailyBurn30).toLocaleString('en-IN')}\n- **Runway:** ${cashFlow.runwayDays === 999 ? '999+ days' : `${cashFlow.runwayDays} days`}`;
-            }
+            const bal = metrics?.cashBalance ?? cashFlow?.cashBalance ?? 0;
+            const rev = metrics?.totalRevenue ?? metrics?.totalSales ?? cashFlow?.periodRevenue ?? 0;
+            const exp = metrics?.totalExpenses ?? cashFlow?.periodExpenses ?? 0;
+            const net = metrics?.netProfit ?? cashFlow?.netProfit ?? (rev - exp);
+            const margin = metrics?.profitMargin ?? cashFlow?.profitMargin ?? 0;
+            const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? cashFlow?.dailyBurn30 ?? 0;
+            const runway = metrics?.runwayDays ?? cashFlow?.runwayDays ?? 999;
+            return `## 💰 Cash Flow\n\n- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')}\n- **Period Revenue:** ₹${Math.round(rev).toLocaleString('en-IN')}\n- **Period Expenses:** ₹${Math.round(exp).toLocaleString('en-IN')}\n- **Net Profit:** ₹${Math.round(net).toLocaleString('en-IN')} (${margin}%)\n- **Daily Burn:** ₹${Math.round(burn).toLocaleString('en-IN')}\n- **Runway:** ${runway === 999 ? '999+ days' : `${runway} days`}`;
         }
 
         if (q.includes('risk') || q.includes('problem')) {
@@ -413,12 +448,13 @@ ${toolContext}
     }
 
     generateFullReport(cashFlow, sales, expenses, receivables, risks) {
-        const bal = cashFlow?.cashBalance || 0;
-        const revenue = cashFlow?.periodRevenue || sales?.periodRevenue || 0;
-        const exp = cashFlow?.periodExpenses || expenses?.periodExpenses || 0;
-        const net = cashFlow?.netProfit !== undefined ? cashFlow.netProfit : (revenue - exp);
+        const m = this.context?.metrics;
+        const bal = m?.cashBalance ?? cashFlow?.cashBalance ?? 0;
+        const revenue = m?.totalRevenue ?? m?.totalSales ?? cashFlow?.periodRevenue ?? sales?.periodRevenue ?? 0;
+        const exp = m?.totalExpenses ?? cashFlow?.periodExpenses ?? expenses?.periodExpenses ?? 0;
+        const net = m?.netProfit ?? (cashFlow?.netProfit !== undefined ? cashFlow.netProfit : (revenue - exp));
 
-        let resp = `## 📊 Financial Summary\n\n- **Cash Balance:** ₹${bal.toLocaleString('en-IN')}\n- **Revenue:** ₹${revenue.toLocaleString('en-IN')}\n- **Expenses:** ₹${exp.toLocaleString('en-IN')}\n- **Net Profit:** ₹${net.toLocaleString('en-IN')}\n`;
+        let resp = `## 📊 Financial Summary\n\n- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')}\n- **Revenue:** ₹${Math.round(revenue).toLocaleString('en-IN')}\n- **Expenses:** ₹${Math.round(exp).toLocaleString('en-IN')}\n- **Net Profit:** ₹${Math.round(net).toLocaleString('en-IN')}\n`;
 
         if (risks?.riskCount > 0) {
             resp += `\n### ⚠️ Risks\n${risks.risks.map(r => `- ${r.title}: ${r.description}`).join('\n')}`;

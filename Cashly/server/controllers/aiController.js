@@ -1,11 +1,6 @@
 const CashlyAgent = require('../agent/agent');
 const supabase = require('../config/supabase');
 const { checkBusinessAccess } = require('../utils/accessControl');
-// const IntelligenceService = require('../services/IntelligenceService'); // Stubbed in tools, ignore here if not critical or stub
-// const IntegrationService = require('../services/IntegrationService');
-
-// Create agent instance
-const agent = new CashlyAgent();
 
 // Generate MSME-friendly insights from forecast data
 const generateInsights = (forecastData, sales, expenses, receivables) => {
@@ -154,6 +149,7 @@ const explainRisk = async (req, res) => {
         if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
             token = req.headers.authorization.split(' ')[1];
         }
+        const agent = new CashlyAgent();
         const result = await agent.run('Analyze business risks', {
             businessId,
             userId: req.user?.id,
@@ -176,6 +172,7 @@ const handleGeneralQuery = async (req, res) => {
         if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
             token = req.headers.authorization.split(' ')[1];
         }
+        const agent = new CashlyAgent();
         const result = await agent.run(query || 'Give me an overview', {
             businessId,
             userId: req.user?.id,

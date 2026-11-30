@@ -304,11 +304,8 @@ const Dashboard = () => {
             const recentExpenses = expenses.filter(e => new Date(e.date) >= ninetyDaysAgo);
             const forecastSales = recentSales.length > 0 ? recentSales : sales;
             const forecastExpenses = recentExpenses.length > 0 ? recentExpenses : expenses;
-            const forecastCurrentCash = forecastSales.reduce((a, b) => a + (Number(b.amount) || 0), 0)
-                - forecastExpenses.reduce((a, b) => a + (Number(b.amount) || 0), 0);
-
             const forecastResult = calculateForecast(
-                forecastCurrentCash,
+                financialMetrics.cashBalance,
                 forecastSales,
                 forecastExpenses,
                 [], [], [], {}
@@ -356,10 +353,10 @@ const Dashboard = () => {
                 }
             }
 
-            if (notifs.cashAlerts && forecastResult?.runwayDays < 30) {
+            if (notifs.cashAlerts && financialMetrics.runwayDays < 30) {
                 newAnomalies.push({
                     id: 'low-cash', type: 'expense', title: 'Low Cash Runway',
-                    message: `Your cash runway is projected to run out in ${Math.max(0, Math.round(forecastResult.runwayDays))} days.`,
+                    message: `Your cash runway is projected to run out in ${Math.max(0, Math.round(financialMetrics.runwayDays))} days.`,
                     severity: 'danger', icon: '📉',
                     solution: 'Reduce expenses or accelerate receivables to extend your runway.'
                 });

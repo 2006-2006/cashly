@@ -52,6 +52,23 @@ export const FinancialDataProvider = ({ children }) => {
 
     const fetchLock = useRef(false);
 
+    const fetchAllRows = async (table, businessId, orderCol) => {
+        const pageSize = 1000;
+        let from = 0;
+        let all = [];
+        while (true) {
+            let q = supabase.from(table).select('*').eq('business_id', businessId).range(from, from + pageSize - 1);
+            if (orderCol) q = q.order(orderCol, { ascending: false });
+            const { data, error } = await q;
+            if (error) throw error;
+            const rows = data || [];
+            all = all.concat(rows);
+            if (rows.length < pageSize) break;
+            from += pageSize;
+        }
+        return all;
+    };
+
     const fetchFinancialData = useCallback(async () => {
         if (!selectedBusiness?.id) {
             setIsLoading(false);
@@ -62,15 +79,15 @@ export const FinancialDataProvider = ({ children }) => {
         setIsLoading(true);
 
         try {
-            const [salesRes, expRes, recRes] = await Promise.all([
-                supabase.from('sales').select('*').eq('business_id', selectedBusiness.id).order('date', { ascending: false }),
-                supabase.from('expenses').select('*').eq('business_id', selectedBusiness.id).order('date', { ascending: false }),
-                supabase.from('receivables').select('*').eq('business_id', selectedBusiness.id)
+            const [salesData, expData, recData] = await Promise.all([
+                fetchAllRows('sales', selectedBusiness.id, 'date'),
+                fetchAllRows('expenses', selectedBusiness.id, 'date'),
+                fetchAllRows('receivables', selectedBusiness.id, null)
             ]);
 
-            setRawSales(salesRes.data || []);
-            setRawExpenses(expRes.data || []);
-            setRawReceivables(recRes.data || []);
+            setRawSales(salesData);
+            setRawExpenses(expData);
+            setRawReceivables(recData);
             setLastFetchTime(Date.now());
         } catch (error) {
             console.error('FinancialDataContext: fetch error', error);
@@ -187,6 +204,8 @@ export const FinancialDataProvider = ({ children }) => {
             expensesTrend,
             salesCount,
             expensesCount,
+            periodSalesCount: filteredSales.length,
+            periodExpensesCount: filteredExpenses.length,
             totalRecords,
             totalReceivables: pendingTotal,
             pendingTotal,

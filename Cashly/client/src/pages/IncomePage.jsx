@@ -130,7 +130,7 @@ const IncomePage = () => {
 
     const totalIncome = !metricsLoading ? metrics.totalRevenue : 0;
     const avgDailyIncome = !metricsLoading ? (metrics.totalRevenue / Math.max(1, metrics.daysInPeriod || 30)) : 0;
-    const totalSalesCount = !metricsLoading ? metrics.salesCount : 0;
+    const totalSalesCount = !metricsLoading ? metrics.periodSalesCount : 0;
     const uniqueStreams = new Set(sales.map(s => s.paymentType || s.payment_type).filter(Boolean)).size;
 
     const getPaymentColor = (type) => {

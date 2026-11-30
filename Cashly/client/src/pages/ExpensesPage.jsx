@@ -134,7 +134,7 @@ const ExpensesPage = () => {
 
     const totalExpenses = !metricsLoading ? metrics.totalExpenses : 0;
     const avgDailyExpense = !metricsLoading ? metrics.dailyBurn : 0;
-    const totalExpensesCount = !metricsLoading ? metrics.expensesCount : 0;
+    const totalExpensesCount = !metricsLoading ? metrics.periodExpensesCount : 0;
     const uniqueCategories = [...new Set(expenses.map(e => e.category).filter(Boolean))];
 
 

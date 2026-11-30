@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useContext, useCallback } from 'react';
 import AuthContext from '../contexts/AuthContext';
+import { useFinancialData } from '../contexts/FinancialDataContext';
 import api from '../api/axios';
 import { motion as Motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, X, Send, ChevronDown, ChevronUp, Zap, Bot, User } from 'lucide-react';
@@ -10,6 +11,7 @@ import StructuredResponse from './AI/StructuredResponse';
 
 const ChatBot = ({ forecastData, currentCash, metrics, situation }) => {
     const { selectedBusiness } = useContext(AuthContext);
+    const { metrics: ssotMetrics, dateRange, aiGroundingPayload } = useFinancialData();
     const [isOpen, setIsOpen] = useState(false);
     const [messages, setMessages] = useState([
         {
@@ -47,12 +49,31 @@ const ChatBot = ({ forecastData, currentCash, metrics, situation }) => {
         setIsLoading(true);
 
         try {
+            const activeMetrics = ssotMetrics?.hasRealData ? {
+                cashBalance: ssotMetrics.cashBalance,
+                totalSales: ssotMetrics.totalRevenue,
+                totalRevenue: ssotMetrics.totalRevenue,
+                totalExpenses: ssotMetrics.totalExpenses,
+                netProfit: ssotMetrics.netProfit,
+                profitMargin: ssotMetrics.profitMargin,
+                burnRate: ssotMetrics.dailyBurn,
+                dailyBurn30: ssotMetrics.dailyBurn,
+                runwayDays: ssotMetrics.runwayDays,
+                overdueTotal: ssotMetrics.overdueTotal,
+                overdueCount: ssotMetrics.overdueCount,
+                pendingTotal: ssotMetrics.pendingTotal,
+                salesCount: ssotMetrics.salesCount,
+                expensesCount: ssotMetrics.expensesCount,
+            } : metrics;
+
             const { data } = await api.post('/ai/ask', {
                 query: userMessage,
                 businessId: selectedBusiness?._id || selectedBusiness?.id,
                 forecastData,
-                currentCash,
-                metrics,
+                currentCash: ssotMetrics?.hasRealData ? ssotMetrics.cashBalance : currentCash,
+                systemContext: aiGroundingPayload,
+                range: dateRange === '30days' ? '30d' : dateRange,
+                metrics: activeMetrics,
                 situation
             });
 

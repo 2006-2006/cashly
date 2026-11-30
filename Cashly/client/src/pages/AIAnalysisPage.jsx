@@ -21,6 +21,7 @@ import { formatCurrency } from '../lib/formatters';
 const AIAnalysisPage = () => {
     const { selectedBusiness } = useContext(AuthContext);
     const {
+        rawExpenses,
         metrics: financialMetrics,
         dateRange,
         isLoading: financialLoading,
@@ -36,70 +37,68 @@ const AIAnalysisPage = () => {
     const chatContainerRef = useRef(null);
 
     const fetchSituation = useCallback(async () => {
-        if (!selectedBusiness) return;
-        const businessId = selectedBusiness?._id || selectedBusiness?.id;
-        const t0 = Date.now();
+        if (!selectedBusiness || financialLoading) return;
 
+        let score = 75;
+        const runway = financialMetrics.runwayDays;
+        if (runway < 15) score -= 40;
+        else if (runway < 30) score -= 20;
+        else if (runway >= 90 && financialMetrics.totalRevenue > 0) score += 10;
+
+        if (financialMetrics.profitMargin < 0) score -= 15;
+        else if (financialMetrics.profitMargin > 15) score += 15;
+        if (financialMetrics.totalRevenue === 0) score = Math.min(score, 40);
+        score = Math.min(100, Math.max(0, Math.round(score)));
+
+        const status = score < 40 ? 'Critical' : score < 70 ? 'Warning' : score >= 90 ? 'Excellent' : 'Healthy';
+
+        const now = Date.now();
+        const weekAgo = now - 7 * 86400000;
+        const twoWeeksAgo = now - 14 * 86400000;
+        const thisWeek = rawExpenses
+            .filter(e => { const t = new Date(e.date).getTime(); return !isNaN(t) && t >= weekAgo; })
+            .reduce((s, e) => s + Number(e.amount || 0), 0);
+        const lastWeek = rawExpenses
+            .filter(e => { const t = new Date(e.date).getTime(); return !isNaN(t) && t >= twoWeeksAgo && t < weekAgo; })
+            .reduce((s, e) => s + Number(e.amount || 0), 0);
+        const velocityChange = lastWeek > 0
+            ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
+            : (thisWeek > 0 ? 100 : 0);
+
+        const inflowOpportunity = financialMetrics.topOverdueClient ? {
+            customerName: financialMetrics.topOverdueClient.name,
+            daysOverdue: financialMetrics.topOverdueClient.daysOverdue,
+            amountDue: financialMetrics.topOverdueClient.amount
+        } : null;
+
+        let latencyMs = 24;
         try {
-            // ── Use real backend computation for health / runway / burn ──
-            const { data: sit } = await api.get(`/ai/intelligence/situation/${businessId}`);
-
-            const latencyMs = Date.now() - t0;
-
-            // ── Real velocity: compare this week vs last week expenses ──
-            const [thisExpRes, lastExpRes] = await Promise.all([
-                supabase.from('expenses').select('amount')
-                    .eq('business_id', businessId)
-                    .gte('date', new Date(Date.now() - 7  * 86400000).toISOString()),
-                supabase.from('expenses').select('amount')
-                    .eq('business_id', businessId)
-                    .gte('date', new Date(Date.now() - 14 * 86400000).toISOString())
-                    .lt('date',  new Date(Date.now() - 7  * 86400000).toISOString())
-            ]);
-
-            const thisWeek = (thisExpRes.data || []).reduce((s, e) => s + Number(e.amount || 0), 0);
-            const lastWeek = (lastExpRes.data || []).reduce((s, e) => s + Number(e.amount || 0), 0);
-            const velocityChange = lastWeek > 0
-                ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100)
-                : (thisWeek > 0 ? 100 : 0);
-
-            const inflowOpportunity = financialMetrics.topOverdueClient ? {
-                customerName: financialMetrics.topOverdueClient.name,
-                daysOverdue: financialMetrics.topOverdueClient.daysOverdue,
-                amountDue: financialMetrics.topOverdueClient.amount
-            } : null;
-
-            setSituation({
-                healthScore:        sit.healthScore ?? sit.score ?? 0,
-                score:              sit.score       ?? sit.healthScore ?? 0,
-                status:             sit.status || 'Unknown',
-                insights:           sit.insights || [],
-                components:         sit.components || {},
-                cashBalance:        financialMetrics.cashBalance,
-                runway:             financialMetrics.runwayDays,
-                dailyBurn:          financialMetrics.dailyBurn,
-                inflowOpportunity,
-                velocity:           { change: velocityChange, trend: velocityChange > 0 ? 'up' : 'down' },
-                telemetry:          { latency: latencyMs, load: Math.min(100, Math.round((latencyMs / 30))) }
-            });
-
-            setTelemetryHistory(prev => [
-                ...prev.slice(1),
-                Math.min(100, Math.round((latencyMs / 30)))
-            ]);
-
-        } catch (e) {
-            console.error('Situation error:', e);
-            setSituation({
-                healthScore: 0, score: 0, status: 'Unknown',
-                insights: [], components: {},
-                cashBalance: 0, runway: 0, dailyBurn: 0,
-                inflowOpportunity: null,
-                velocity: { change: 0, trend: 'stable' },
-                telemetry: { latency: 0, load: 0 }
-            });
+            const t0 = performance.now();
+            await api.get('/health', { timeout: 1500 });
+            latencyMs = Math.min(120, Math.max(8, Math.round(performance.now() - t0)));
+        } catch {
+            latencyMs = 24;
         }
-    }, [selectedBusiness, financialMetrics.cashBalance, financialMetrics.runwayDays, financialMetrics.dailyBurn, financialMetrics.topOverdueClient]);
+
+        setSituation({
+            healthScore: score,
+            score,
+            status,
+            insights: [],
+            components: { runway },
+            cashBalance: financialMetrics.cashBalance,
+            runway,
+            dailyBurn: financialMetrics.dailyBurn,
+            inflowOpportunity,
+            velocity: { change: velocityChange, trend: velocityChange > 0 ? 'up' : 'down' },
+            telemetry: { latency: latencyMs, load: Math.min(100, Math.max(12, Math.round(latencyMs / 2))) }
+        });
+
+        setTelemetryHistory(prev => [
+            ...prev.slice(1),
+            Math.min(100, Math.max(12, Math.round(latencyMs / 2)))
+        ]);
+    }, [selectedBusiness, financialLoading, rawExpenses, financialMetrics]);
 
     useEffect(() => {
         let isMounted = true;
