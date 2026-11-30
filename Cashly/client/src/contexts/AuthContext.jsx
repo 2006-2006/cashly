@@ -1,4 +1,4 @@
-import { createContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useState, useEffect, useCallback, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 
 const AuthContext = createContext();
@@ -7,6 +7,7 @@ export const AuthProvider = ({ children }) => {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
     const [isInitializing, setIsInitializing] = useState(true);
+    const lastUserIdRef = useRef(null);
     // True only after an actual server fetch completes (not just cache read)
     const [businessesReady, setBusinessesReady] = useState(false);
     const [businesses, setBusinesses] = useState(() => {
@@ -112,6 +113,7 @@ export const AuthProvider = ({ children }) => {
 
                 if (mounted) {
                     const currentUser = session?.user ?? null;
+                    lastUserIdRef.current = currentUser?.id ?? null;
                     setUser(currentUser);
 
                     if (currentUser) {
@@ -142,18 +144,19 @@ export const AuthProvider = ({ children }) => {
         const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
             if (mounted) {
                 const currentUser = session?.user ?? null;
-                setUser(currentUser);
+                setUser(prev => (prev?.id === currentUser?.id ? prev : currentUser));
                 setLoading(false);
 
                 if (event === 'SIGNED_IN') {
-                    if (currentUser) {
-                        setBusinessesReady(false); // Reset ready state for the new user
-                        // fetchBusinesses sets businessesReady=true when done
-                        fetchBusinesses(currentUser.id).catch(e => {
-                            setBusinessesReady(true); // ensure ready even on error
+                    if (currentUser && lastUserIdRef.current !== currentUser.id) {
+                        lastUserIdRef.current = currentUser.id;
+                        setBusinessesReady(false);
+                        fetchBusinesses(currentUser.id).catch(() => {
+                            setBusinessesReady(true);
                         });
                     }
                 } else if (event === 'SIGNED_OUT') {
+                    lastUserIdRef.current = null;
                     setBusinesses([]);
                     setBusinessesReady(true);
                     localStorage.removeItem('cashly_businesses_cache');
