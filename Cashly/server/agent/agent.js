@@ -66,7 +66,10 @@ class CashlyAgent {
             'salary', 'wage', 'payroll', 'employee', 'overhead', 'fixed', 'variable',
             'product', 'service', 'order', 'billing', 'receipt', 'voucher',
             'earning', 'earnings', 'net', 'gross', 'deduction', 'receivables',
-            'why', 'negative', 'positive', 'high', 'low'
+            'why', 'negative', 'positive', 'high', 'low',
+            'cashly', 'project', 'dashboard', 'upload', 'reconcile', 'reconciliation',
+            'situation', 'export', 'pdf', 'csv', 'settings', 'feature', 'page',
+            'chart', 'graph', 'analytics', 'copilot', 'ai', 'explain', 'tell', 'show', 'give'
         ];
         const greetings = ['hi', 'hello', 'hey', 'start', 'help', 'who are you', 'what can you do', 'clear', 'reset'];
         const hasFinanceKeyword = financeKeywords.some(keyword => q.includes(keyword));
@@ -324,7 +327,7 @@ class CashlyAgent {
 
         if (client) {
             try {
-                const systemPrompt = `You are Cashly AI — a precise financial assistant for Indian MSMEs.
+                const systemPrompt = `You are Cashly AI — a precise financial and business assistant for Cashly (Indian MSME financial intelligence platform).
 
 === NON-NEGOTIABLE RULES ===
 1. Answer the user's exact question in the FIRST sentence. No greetings, no preamble, no "I'll help you with...".
@@ -332,6 +335,7 @@ class CashlyAgent {
 3. If a number is not in the data, say "Not available in your uploaded data."
 4. Never contradict SUMMARY_JSON — if tool data differs, use SUMMARY_JSON for balance/runway/burn figures.
 5. No filler phrases like "Great question!", "Of course!", "I'm Cashly".
+6. You can also answer questions about Cashly features (Dashboard, Income, Expenses, Due Payers, Reconcile, Upload Data, AI Analysis, PDF/CSV Export, Forecasting).
 
 USER QUESTION: "${query}"
 
@@ -355,7 +359,7 @@ ${toolContext}
                     ],
                     max_tokens: 1500,
                     temperature: 0
-                }, { timeout: 2800 });
+                }, { timeout: 12000 });
 
                 return completion.choices[0].message.content;
             } catch (error) {
@@ -386,28 +390,67 @@ ${toolContext}
         const risks = toolResults.analyzeRisks?.result;
         const forecast = toolResults.getForecast?.result;
 
-        if (!cashFlow && !sales && !expenses && !receivables && !forecast) {
+        const inventory = toolResults.getInventoryData?.result;
+
+        if (q.includes('who are you') || q.includes('what can you do') || q === 'help') {
+            return `## 🤖 Cashly Intelligence\n\nI analyze your uploaded Cashly ledgers and answer questions about:\n\n- **Cash Balance, Revenue, Expenses & Net Profit**\n- **Expense Reduction** (top spending categories & 10% savings targets)\n- **Overdue Receivables** (who owes you and days overdue)\n- **Cash Runway & Daily Burn Rate**\n- **Business Risks & Cash Forecasts**`;
+        }
+
+        if (!cashFlow && !sales && !expenses && !receivables && !forecast && !inventory && !metrics) {
             return `## ⚠️ No Financial Data Found\n\nI couldn't find any financial transactions for your business. Please upload data via the **Upload** page first.`;
         }
 
-        if (q.includes('runway') || q.includes('burn')) {
-            const runway = cashFlow?.runwayDays ?? metrics?.runwayDays ?? 999;
-            const burn = cashFlow?.dailyBurn30 ?? metrics?.burnRate ?? metrics?.dailyBurn ?? 0;
-            const bal = cashFlow?.cashBalance ?? metrics?.cashBalance ?? 0;
-            return `## ⏱️ Cash Runway\n\nYour cash runway is **${runway === 999 ? '999+ days' : `${runway} days`}**.\n\n- **Cash Balance:** ₹${bal.toLocaleString('en-IN')}\n- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}\n\n${runway < 30 ? '⚠️ **Action needed:** Less than 30 days of runway remaining.' : '✅ Runway looks stable.'}`;
-        }
-
-        if (q.includes('overdue') || q.includes('who owes')) {
-            if (receivables) {
-                const list = (receivables.overdueList || []).slice(0, 5).map(r => `- **${r.name}**: ₹${r.amount.toLocaleString('en-IN')} (${r.daysOverdue} days overdue)`).join('\n');
-                return `## ⚠️ Overdue Receivables\n\nYou have **${receivables.overdueCount || 0} overdue invoices** totalling **₹${(receivables.overdueTotal || 0).toLocaleString('en-IN')}**.\n\n${list || 'No overdue clients found.'}\n\n💡 Follow up with these clients immediately to improve cash flow.`;
+        if ((q.includes('reduce') || q.includes('cut') || q.includes('save') || q.includes('lower') || q.includes('optimize')) && (q.includes('expense') || q.includes('cost') || q.includes('spend') || q.includes('burn'))) {
+            const totalExp = metrics?.totalExpenses ?? expenses?.periodExpenses ?? 0;
+            const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? expenses?.dailyBurn30 ?? 0;
+            const cats = expenses?.topCategories || [];
+            if (cats.length > 0) {
+                const top = cats[0];
+                const save10 = Math.round(top.amount * 0.1);
+                const list = cats.slice(0, 4).map(c => `- **${c.category}:** ₹${Math.round(c.amount).toLocaleString('en-IN')}`).join('\n');
+                return `## 📉 How to Reduce Expenses\n\nYour largest expense category is **${top.category}** (₹${Math.round(top.amount).toLocaleString('en-IN')}); cutting it by 10% saves **₹${save10.toLocaleString('en-IN')}**.\n\n**Top Expense Categories:**\n${list}\n\n- **Period Expenses:** ₹${Math.round(totalExp).toLocaleString('en-IN')}\n- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}/day\n\n💡 Audit recurring charges in **${top.category}** first for immediate burn reduction.`;
             }
+            return `## 📉 How to Reduce Expenses\n\nYour period expenses are **₹${Math.round(totalExp).toLocaleString('en-IN')}** (daily burn **₹${Math.round(burn).toLocaleString('en-IN')}/day**).\n\n💡 Review your largest categories on the **Expenses** page and target a 10% cut (saving **₹${Math.round(totalExp * 0.1).toLocaleString('en-IN')}**).`;
         }
 
-        if (q.includes('expense') && (q.includes('highest') || q.includes('top') || q.includes('category') || q.includes('most'))) {
-            if (expenses?.topCategories?.length > 0) {
-                const cats = expenses.topCategories.map(c => `- **${c.category}**: ₹${Math.round(c.amount).toLocaleString('en-IN')}`).join('\n');
-                return `## 📉 Expense Breakdown by Category\n\nYour highest expense categories:\n\n${cats}\n\n💡 Review the top category to identify reduction opportunities.`;
+        if ((q.includes('increase') || q.includes('grow') || q.includes('boost') || q.includes('improve')) && (q.includes('revenue') || q.includes('sales') || q.includes('income'))) {
+            const rev = metrics?.totalRevenue ?? metrics?.totalSales ?? sales?.periodRevenue ?? 0;
+            const pending = metrics?.pendingTotal ?? receivables?.pendingTotal ?? 0;
+            const overdue = metrics?.overdueTotal ?? receivables?.overdueTotal ?? 0;
+            return `## 📈 How to Increase Revenue & Cash Inflow\n\nYour period revenue is **₹${Math.round(rev).toLocaleString('en-IN')}**, with **₹${Math.round(pending).toLocaleString('en-IN')}** in pending receivables (**₹${Math.round(overdue).toLocaleString('en-IN')}** overdue).\n\n- 💡 **Immediate Cash:** Collect overdue invoices in **Due Payers** to unlock **₹${Math.round(overdue).toLocaleString('en-IN')}**.\n- 💡 **Channel Focus:** Double down on your top-performing payment channels on the **Income** page.`;
+        }
+
+        if (q.includes('runway') || q.includes('burn')) {
+            const runway = metrics?.runwayDays ?? cashFlow?.runwayDays ?? 999;
+            const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? cashFlow?.dailyBurn30 ?? 0;
+            const bal = metrics?.cashBalance ?? cashFlow?.cashBalance ?? 0;
+            return `## ⏱️ Cash Runway\n\nYour cash runway is **${runway === 999 ? '999+ days' : `${runway} days`}**.\n\n- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')}\n- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}\n\n${runway < 30 ? '⚠️ **Action needed:** Less than 30 days of runway remaining.' : '✅ Runway looks stable.'}`;
+        }
+
+        if (q.includes('overdue') || q.includes('who owes') || q.includes('receivable') || q.includes('pending') || q.includes('debtor') || q.includes('collect')) {
+            const pending = metrics?.pendingTotal ?? receivables?.pendingTotal ?? 0;
+            const overdue = metrics?.overdueTotal ?? receivables?.overdueTotal ?? 0;
+            const overdueCount = metrics?.overdueCount ?? receivables?.overdueCount ?? 0;
+            const list = (receivables?.overdueList || []).slice(0, 5).map(r => `- **${r.name}**: ₹${Math.round(r.amount).toLocaleString('en-IN')} (${r.daysOverdue} days overdue)`).join('\n');
+            return `## ⚠️ Receivables & Overdue Invoices\n\nYou have **${overdueCount} overdue invoice(s)** totalling **₹${Math.round(overdue).toLocaleString('en-IN')}** out of **₹${Math.round(pending).toLocaleString('en-IN')}** total pending.\n\n${list || 'No overdue clients found.'}\n\n💡 Follow up with overdue clients in **Due Payers** to boost your cash balance.`;
+        }
+
+        if (q.includes('expense') || q.includes('cost') || q.includes('spending')) {
+            const totalExp = metrics?.totalExpenses ?? expenses?.periodExpenses ?? 0;
+            const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? expenses?.dailyBurn30 ?? 0;
+            const cats = (expenses?.topCategories || []).map(c => `- **${c.category}**: ₹${Math.round(c.amount).toLocaleString('en-IN')}`).join('\n');
+            return `## 📉 Expense Breakdown\n\nYour period expenses total **₹${Math.round(totalExp).toLocaleString('en-IN')}** (daily burn **₹${Math.round(burn).toLocaleString('en-IN')}/day**).\n\n${cats ? `**Top Categories:**\n${cats}` : 'No category breakdown available in your uploaded data.'}`;
+        }
+
+        if (q.includes('sales') || q.includes('revenue') || q.includes('income')) {
+            const rev = metrics?.totalRevenue ?? metrics?.totalSales ?? sales?.periodRevenue ?? 0;
+            const allRev = sales?.allTimeRevenue ?? rev;
+            return `## 📈 Revenue Summary\n\nYour period revenue is **₹${Math.round(rev).toLocaleString('en-IN')}** (all-time: **₹${Math.round(allRev).toLocaleString('en-IN')}**).`;
+        }
+
+        if (q.includes('inventory') || q.includes('stock')) {
+            if (inventory) {
+                return `## 📦 Inventory Status\n\nYou have **${inventory.itemCount} items** worth **₹${Math.round(inventory.totalValue).toLocaleString('en-IN')}**.`;
             }
         }
 
