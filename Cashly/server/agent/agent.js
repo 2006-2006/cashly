@@ -21,7 +21,7 @@ const initClient = () => {
     }
     const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
     if (geminiKey) {
-        modelName = "gemini-1.5-flash";
+        modelName = "gemini-2.0-flash";
         return new OpenAI({ baseURL: "https://generativelanguage.googleapis.com/v1beta/openai/", apiKey: geminiKey });
     }
     return null;
@@ -38,11 +38,7 @@ class CashlyAgent {
     }
 
     isFinanceRelated(query) {
-        if (!query || !query.trim()) return false;
-        const q = query.toLowerCase().trim();
-        const offTopic = ['weather', 'recipe', 'movie', 'song', 'lyrics', 'cricket', 'football', 'joke', 'poem'];
-        if (offTopic.some(w => q.includes(w))) return false;
-        return true;
+        return Boolean(query && query.trim());
     }
 
     async executeTool(toolName, params = {}) {
@@ -73,7 +69,7 @@ class CashlyAgent {
         if (q.includes('expense') || q.includes('cost') || q.includes('spending') ||
             q.includes('reduce') || q.includes('cut') || q.includes('save') ||
             q.includes('spend') || q.includes('overhead') || q.includes('budget') ||
-            q.includes('highest expense') || q.includes('category')) {
+            q.includes('loss') || q.includes('highest expense') || q.includes('category')) {
             toolsToUse.push('getExpensesData');
         }
 
@@ -369,17 +365,21 @@ ${toolContext}
             return `## ⚠️ No Financial Data Found\n\nI couldn't find any financial transactions for your business. Please upload data via the **Upload** page first.`;
         }
 
-        if ((q.includes('reduce') || q.includes('cut') || q.includes('save') || q.includes('lower') || q.includes('optimize')) && (q.includes('expense') || q.includes('cost') || q.includes('spend') || q.includes('burn'))) {
+        if ((q.includes('reduce') || q.includes('cut') || q.includes('save') || q.includes('lower') || q.includes('optimize') || q.includes('loss') || q.includes('breakeven') || q.includes('break even')) &&
+            !q.includes('revenue') && !q.includes('sales') && !q.includes('income')) {
+            const rev = metrics?.totalRevenue ?? metrics?.totalSales ?? cashFlow?.periodRevenue ?? 0;
             const totalExp = metrics?.totalExpenses ?? expenses?.periodExpenses ?? 0;
+            const net = metrics?.netProfit ?? cashFlow?.netProfit ?? (rev - totalExp);
+            const margin = metrics?.profitMargin ?? cashFlow?.profitMargin ?? 0;
             const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? expenses?.dailyBurn30 ?? 0;
+            const overdue = metrics?.overdueTotal ?? receivables?.overdueTotal ?? 0;
             const cats = expenses?.topCategories || [];
-            if (cats.length > 0) {
-                const top = cats[0];
-                const save10 = Math.round(top.amount * 0.1);
-                const list = cats.slice(0, 4).map(c => `- **${c.category}:** ₹${Math.round(c.amount).toLocaleString('en-IN')}`).join('\n');
-                return `## 📉 How to Reduce Expenses\n\nYour largest expense category is **${top.category}** (₹${Math.round(top.amount).toLocaleString('en-IN')}); cutting it by 10% saves **₹${save10.toLocaleString('en-IN')}**.\n\n**Top Expense Categories:**\n${list}\n\n- **Period Expenses:** ₹${Math.round(totalExp).toLocaleString('en-IN')}\n- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}/day\n\n💡 Audit recurring charges in **${top.category}** first for immediate burn reduction.`;
-            }
-            return `## 📉 How to Reduce Expenses\n\nYour period expenses are **₹${Math.round(totalExp).toLocaleString('en-IN')}** (daily burn **₹${Math.round(burn).toLocaleString('en-IN')}/day**).\n\n💡 Review your largest categories on the **Expenses** page and target a 10% cut (saving **₹${Math.round(totalExp * 0.1).toLocaleString('en-IN')}**).`;
+            const top = cats[0];
+            const statusLine = net >= 0
+                ? `You are currently **profitable** in this period (**+₹${Math.round(net).toLocaleString('en-IN')}**, ${margin}% margin), and you can further reduce outflows and prevent losses as follows:`
+                : `Your period net loss is **₹${Math.abs(Math.round(net)).toLocaleString('en-IN')}** (Expenses **₹${Math.round(totalExp).toLocaleString('en-IN')}** vs Revenue **₹${Math.round(rev).toLocaleString('en-IN')}**). Here is how to eliminate the loss:`;
+            const catLines = cats.slice(0, 4).map(c => `- **${c.category}:** ₹${Math.round(c.amount).toLocaleString('en-IN')} *(10% cut saves ₹${Math.round(c.amount * 0.1).toLocaleString('en-IN')})*`).join('\n');
+            return `## 📉 Reducing Losses & Optimizing Outflows\n\n${statusLine}\n\n${catLines ? `**Top Expense Drivers:**\n${catLines}\n\n` : ''}- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}/day\n${overdue > 0 ? `- 💡 **Recover Overdue Cash:** Collect **₹${Math.round(overdue).toLocaleString('en-IN')}** from overdue receivables in **Due Payers**.\n` : ''}${top ? `- 💡 **Priority Cut:** Audit **${top.category}** first—it is your highest cost center.` : '- 💡 **Priority Cut:** Review recurring expenses on the **Expenses** page.'}`;
         }
 
         if ((q.includes('increase') || q.includes('grow') || q.includes('boost') || q.includes('improve')) && (q.includes('revenue') || q.includes('sales') || q.includes('income'))) {
@@ -475,20 +475,29 @@ ${toolContext}
             return `## 🧭 Cashly Project Guide\n\n- **Dashboard:** View live Cash Balance, Revenue, Expenses, Net Profit, Cash Runway, 30-Day Forecast, and Export PDF reports.\n- **Income & Expenses:** Browse, search, filter, and export CSV ledgers.\n- **Due Payers:** Track pending & overdue receivables and runway boost per client.\n- **Reconcile:** Match and verify ledger transactions.\n- **Upload Data:** Import sales, expenses, inventory, or receivables CSV/Excel files to update all pages in real time.`;
         }
 
-        return this.generateFullReport(cashFlow, sales, expenses, receivables, risks);
+        return this.generateFullReport(query, cashFlow, sales, expenses, receivables, risks);
     }
 
-    generateFullReport(cashFlow, sales, expenses, receivables, risks) {
+    generateFullReport(query, cashFlow, sales, expenses, receivables, risks) {
         const m = this.context?.metrics;
         const bal = m?.cashBalance ?? cashFlow?.cashBalance ?? 0;
         const revenue = m?.totalRevenue ?? m?.totalSales ?? cashFlow?.periodRevenue ?? sales?.periodRevenue ?? 0;
         const exp = m?.totalExpenses ?? cashFlow?.periodExpenses ?? expenses?.periodExpenses ?? 0;
         const net = m?.netProfit ?? (cashFlow?.netProfit !== undefined ? cashFlow.netProfit : (revenue - exp));
+        const margin = m?.profitMargin ?? cashFlow?.profitMargin ?? 0;
+        const burn = m?.burnRate ?? m?.dailyBurn30 ?? cashFlow?.dailyBurn30 ?? 0;
+        const runway = m?.runwayDays ?? cashFlow?.runwayDays ?? 999;
+        const overdue = m?.overdueTotal ?? receivables?.overdueTotal ?? 0;
+        const topCat = expenses?.topCategories?.[0];
 
-        let resp = `## 📊 Financial Summary\n\n- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')}\n- **Revenue:** ₹${Math.round(revenue).toLocaleString('en-IN')}\n- **Expenses:** ₹${Math.round(exp).toLocaleString('en-IN')}\n- **Net Profit:** ₹${Math.round(net).toLocaleString('en-IN')}\n`;
+        let resp = `## 🧠 Situational Analysis\n\nBased on your live Cashly data for **"${query}"**:\n\n`;
+        resp += `- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')} (${runway === 999 ? '999+ days' : `${runway} days`} runway at ₹${Math.round(burn).toLocaleString('en-IN')}/day burn)\n`;
+        resp += `- **Period P&L:** Revenue ₹${Math.round(revenue).toLocaleString('en-IN')} − Expenses ₹${Math.round(exp).toLocaleString('en-IN')} = **Net Profit ₹${Math.round(net).toLocaleString('en-IN')}** (${margin}% margin)\n`;
+        if (topCat) resp += `- **Top Expense Category:** ${topCat.category} (₹${Math.round(topCat.amount).toLocaleString('en-IN')})\n`;
+        if (overdue > 0) resp += `- **Overdue Receivables:** ₹${Math.round(overdue).toLocaleString('en-IN')} awaiting collection\n`;
 
         if (risks?.riskCount > 0) {
-            resp += `\n### ⚠️ Risks\n${risks.risks.map(r => `- ${r.title}: ${r.description}`).join('\n')}`;
+            resp += `\n### ⚠️ Key Risks & Actions\n${risks.risks.map(r => `- **${r.title}:** ${r.description}`).join('\n')}`;
         }
         return resp;
     }
