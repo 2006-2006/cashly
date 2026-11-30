@@ -38,43 +38,11 @@ class CashlyAgent {
     }
 
     isFinanceRelated(query) {
-        if (!query) return false;
+        if (!query || !query.trim()) return false;
         const q = query.toLowerCase().trim();
-        const financeKeywords = [
-            'cash', 'flow', 'money', 'profit', 'loss', 'revenue', 'income', 'expense',
-            'cost', 'budget', 'sales', 'sell', 'sold', 'buy', 'purchase', 'payment',
-            'invoice', 'receivable', 'payable', 'debt', 'owe', 'credit', 'debit',
-            'tax', 'gst', 'vat', 'margin', 'roi', 'return', 'investment', 'invest',
-            'forecast', 'predict', 'projection', 'trend', 'growth', 'decline',
-            'business', 'company', 'financial', 'finance', 'account', 'accounting',
-            'balance', 'sheet', 'statement', 'report', 'analysis', 'analyze',
-            'inventory', 'stock', 'customer', 'vendor', 'supplier', 'client',
-            'transaction', 'transfer', 'bank', 'loan', 'interest', 'rate',
-            'save', 'saving', 'spend', 'spending', 'cut', 'reduce', 'increase',
-            'how much', 'total', 'sum', 'average', 'mean', 'highest', 'lowest',
-            'top', 'best', 'worst', 'performance', 'metric', 'kpi', 'indicator',
-            'risk', 'danger', 'warning', 'alert', 'issue', 'problem', 'opportunity',
-            'strategy', 'plan', 'goal', 'target', 'runway', 'burn', 'rate',
-            'collection', 'collect', 'due', 'overdue', 'pending', 'outstanding',
-            'liquidity', 'solvency', 'asset', 'liability', 'equity',
-            'price', 'pricing', 'discount', 'markup', 'amount', 'value', 'worth',
-            'category', 'breakdown', 'summary', 'overview', 'health', 'status',
-            'calculate', 'computation', 'formula', 'percentage', 'ratio',
-            'monthly', 'weekly', 'daily', 'yearly', 'annual', 'quarter',
-            'compare', 'comparison', 'versus', 'vs', 'difference', 'change',
-            'rupee', 'rupees', '₹', 'inr', 'dollar', '$', 'currency',
-            'salary', 'wage', 'payroll', 'employee', 'overhead', 'fixed', 'variable',
-            'product', 'service', 'order', 'billing', 'receipt', 'voucher',
-            'earning', 'earnings', 'net', 'gross', 'deduction', 'receivables',
-            'why', 'negative', 'positive', 'high', 'low',
-            'cashly', 'project', 'dashboard', 'upload', 'reconcile', 'reconciliation',
-            'situation', 'export', 'pdf', 'csv', 'settings', 'feature', 'page',
-            'chart', 'graph', 'analytics', 'copilot', 'ai', 'explain', 'tell', 'show', 'give'
-        ];
-        const greetings = ['hi', 'hello', 'hey', 'start', 'help', 'who are you', 'what can you do', 'clear', 'reset'];
-        const hasFinanceKeyword = financeKeywords.some(keyword => q.includes(keyword));
-        const isGreeting = greetings.some(g => q.includes(g));
-        return hasFinanceKeyword || isGreeting;
+        const offTopic = ['weather', 'recipe', 'movie', 'song', 'lyrics', 'cricket', 'football', 'joke', 'poem'];
+        if (offTopic.some(w => q.includes(w))) return false;
+        return true;
     }
 
     async executeTool(toolName, params = {}) {
@@ -147,14 +115,10 @@ class CashlyAgent {
             return ['getCashFlow', 'getSalesData', 'getExpensesData', 'getReceivables', 'analyzeRisks'];
         }
 
-        if (toolsToUse.length === 0) {
-            toolsToUse.push('getCashFlow');
-            toolsToUse.push('analyzeRisks');
-        }
-
-        if ((q.includes('recommend') || q.includes('suggest') || q.includes('advice') ||
-            q.includes('should') || q.includes('improve')) && !toolsToUse.includes('analyzeRisks')) {
-            toolsToUse.push('analyzeRisks');
+        if (toolsToUse.length === 0 || q.includes('situation') || q.includes('recommend') || q.includes('suggest') ||
+            q.includes('advice') || q.includes('should') || q.includes('improve') || q.includes('afford') ||
+            q.includes('hire') || q.includes('focus') || q.includes('next')) {
+            return ['getCashFlow', 'getSalesData', 'getExpensesData', 'getReceivables', 'analyzeRisks'];
         }
 
         return [...new Set(toolsToUse)];
@@ -324,23 +288,28 @@ class CashlyAgent {
             .join('\n\n');
 
         const summaryJSON = this.context.systemContext || '';
+        const situationJSON = this.context.situation ? JSON.stringify(this.context.situation) : 'Not provided';
 
         if (client) {
             try {
-                const systemPrompt = `You are Cashly AI — a precise financial and business assistant for Cashly (Indian MSME financial intelligence platform).
+                const systemPrompt = `You are Cashly AI — a precise financial and business advisor for Cashly (Indian MSME financial intelligence platform).
 
 === NON-NEGOTIABLE RULES ===
 1. Answer the user's exact question in the FIRST sentence. No greetings, no preamble, no "I'll help you with...".
-2. Cite numbers STRICTLY from SUMMARY_JSON and tool outputs below. Never invent, estimate, or recalculate totals independently.
+2. Cite numbers STRICTLY from SUMMARY_JSON, SITUATION_ROOM, and TOOL DATA below. Never invent, estimate, or recalculate totals independently.
 3. If a number is not in the data, say "Not available in your uploaded data."
 4. Never contradict SUMMARY_JSON — if tool data differs, use SUMMARY_JSON for balance/runway/burn figures.
 5. No filler phrases like "Great question!", "Of course!", "I'm Cashly".
-6. You can also answer questions about Cashly features (Dashboard, Income, Expenses, Due Payers, Reconcile, Upload Data, AI Analysis, PDF/CSV Export, Forecasting).
+6. Analyze the full business situation (cash balance, runway, burn rate, margins, top expense categories, overdue receivables, health score, and velocity) and answer any project/Cashly feature or business strategy question directly.
+7. If a question is completely unrelated to business, finance, or the Cashly project, politely state that you only assist with Cashly and financial/business analysis.
 
 USER QUESTION: "${query}"
 
 SUMMARY_JSON (canonical metrics — use these for all KPI figures):
 ${summaryJSON}
+
+SITUATION_ROOM:
+${situationJSON}
 
 TOOL DATA (itemized breakdowns — use for lists, categories, client names):
 ${toolContext}
@@ -485,6 +454,25 @@ ${toolContext}
             if (forecast) {
                 return `## 🔭 Forecast\n\n${forecast.formatted}\n\n- **Projected Status:** ${forecast.status}\n- **Runway:** ${forecast.runwayDays === 999 ? '999+ days' : `${forecast.runwayDays} days`}`;
             }
+        }
+
+        if (q.includes('situation') || q.includes('health') || q.includes('score') || q.includes('recommend') ||
+            q.includes('suggest') || q.includes('advice') || q.includes('should') || q.includes('focus') ||
+            q.includes('afford') || q.includes('hire') || q.includes('next')) {
+            const bal = metrics?.cashBalance ?? cashFlow?.cashBalance ?? 0;
+            const runway = metrics?.runwayDays ?? cashFlow?.runwayDays ?? 999;
+            const net = metrics?.netProfit ?? cashFlow?.netProfit ?? 0;
+            const margin = metrics?.profitMargin ?? cashFlow?.profitMargin ?? 0;
+            const burn = metrics?.burnRate ?? metrics?.dailyBurn30 ?? cashFlow?.dailyBurn30 ?? 0;
+            const overdue = metrics?.overdueTotal ?? receivables?.overdueTotal ?? 0;
+            const overdueCount = metrics?.overdueCount ?? receivables?.overdueCount ?? 0;
+            const topCat = expenses?.topCategories?.[0];
+            const health = this.context?.situation?.healthScore;
+            return `## 🧠 Full Situational Analysis\n\n${health !== undefined ? `Your business health score is **${health}%** with **${runway === 999 ? '999+ days' : `${runway} days`}** of cash runway.\n\n` : `You have **₹${Math.round(bal).toLocaleString('en-IN')}** in cash and **${runway === 999 ? '999+ days' : `${runway} days`}** of runway.\n\n`}- **Cash Balance:** ₹${Math.round(bal).toLocaleString('en-IN')}\n- **Net Profit (period):** ₹${Math.round(net).toLocaleString('en-IN')} (${margin}% margin)\n- **Daily Burn (30d avg):** ₹${Math.round(burn).toLocaleString('en-IN')}/day\n- **Overdue Receivables:** ${overdueCount} invoice(s) totalling **₹${Math.round(overdue).toLocaleString('en-IN')}**\n${topCat ? `- **Top Expense Category:** ${topCat.category} (₹${Math.round(topCat.amount).toLocaleString('en-IN')})\n` : ''}\n**Recommended Next Steps:**\n${overdue > 0 ? `- 💡 Follow up on **₹${Math.round(overdue).toLocaleString('en-IN')}** in overdue invoices in **Due Payers**.\n` : ''}${topCat ? `- 💡 Review **${topCat.category}** spending to extend runway beyond **${runway === 999 ? '999+' : runway} days**.\n` : ''}${net < 0 ? '- ⚠️ Period net profit is negative; prioritize cutting non-essential outflows.' : '- ✅ Positive net margin; keep monitoring burn velocity.'}`;
+        }
+
+        if (q.includes('upload') || q.includes('reconcile') || q.includes('pdf') || q.includes('export') || q.includes('dashboard') || q.includes('cashly') || q.includes('project')) {
+            return `## 🧭 Cashly Project Guide\n\n- **Dashboard:** View live Cash Balance, Revenue, Expenses, Net Profit, Cash Runway, 30-Day Forecast, and Export PDF reports.\n- **Income & Expenses:** Browse, search, filter, and export CSV ledgers.\n- **Due Payers:** Track pending & overdue receivables and runway boost per client.\n- **Reconcile:** Match and verify ledger transactions.\n- **Upload Data:** Import sales, expenses, inventory, or receivables CSV/Excel files to update all pages in real time.`;
         }
 
         return this.generateFullReport(cashFlow, sales, expenses, receivables, risks);
