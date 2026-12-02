@@ -13,6 +13,7 @@ import { supabase } from '../lib/supabase';
 import { calculateForecast } from '../lib/forecast';
 import AuthContext from '../contexts/AuthContext';
 import { useFinancialData } from '../contexts/FinancialDataContext';
+import { useDisplay } from '../contexts/DisplayContext';
 import { formatCurrency, formatDate } from '../lib/formatters';
 import Sidebar from '../components/Sidebar';
 import { NotificationPanel } from '../components/ui/notification-panel';
@@ -125,8 +126,118 @@ const itemVariants = {
     show: { opacity: 1, y: 0, scale: 1, transition: { type: "spring", stiffness: 200, damping: 20 } }
 };
 
+const formatPDFCurrency = (amount, currency = 'INR') => {
+    const num = Number(amount) || 0;
+    const locale = currency === 'INR' ? 'en-IN' : 'en-US';
+    return new Intl.NumberFormat(locale, {
+        style: 'currency',
+        currency,
+        minimumFractionDigits: 0,
+        maximumFractionDigits: 0,
+    }).format(num).replace(/[\u00A0\u202F]/g, '');
+};
+
+const formatPDFDate = (dateInput, dateFormat = 'DD/MM/YYYY') => {
+    if (!dateInput) return '—';
+    let dt;
+    if (dateInput instanceof Date) {
+        dt = dateInput;
+    } else {
+        const s = String(dateInput).trim();
+        const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        dt = dmy ? new Date(`${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`) : new Date(s);
+    }
+    if (isNaN(dt)) return '—';
+    const d = String(dt.getDate()).padStart(2, '0');
+    const m = String(dt.getMonth() + 1).padStart(2, '0');
+    const y = dt.getFullYear();
+    if (dateFormat === 'MM/DD/YYYY') return `${m}/${d}/${y}`;
+    if (dateFormat === 'YYYY-MM-DD') return `${y}-${m}-${d}`;
+    return `${d}/${m}/${y}`;
+};
+
+const hexToRgb = (hex) => {
+    const clean = hex.replace('#', '');
+    return [
+        parseInt(clean.slice(0, 2), 16),
+        parseInt(clean.slice(2, 4), 16),
+        parseInt(clean.slice(4, 6), 16),
+    ];
+};
+
+const drawCircularStamp = (doc, { cx, cy, radius = 18, color = '#0F172A', tiltDeg = -6, topText = '', centerText = '', bottomText = '' }) => {
+    const [r, g, b] = hexToRgb(color);
+    doc.saveGraphicsState();
+    if (doc.GState) doc.setGState(new doc.GState({ opacity: 0.95 }));
+
+    doc.setDrawColor(r, g, b);
+    doc.setTextColor(r, g, b);
+    doc.setFont('Roboto', 'bold');
+
+    doc.setLineWidth(0.9);
+    doc.circle(cx, cy, radius, 'S');
+    doc.setLineWidth(0.3);
+    doc.circle(cx, cy, radius - 1.5, 'S');
+
+    doc.setLineDashPattern([1.2, 1.2], 0);
+    doc.setLineWidth(0.3);
+    doc.circle(cx, cy, radius - 6.2, 'S');
+    doc.setLineDashPattern([], 0);
+
+    const arcRadius = radius - 3.9;
+    const drawArc = (text, isTop) => {
+        if (!text) return;
+        const chars = text.split('');
+        const maxSpan = 148;
+        const step = Math.min(10.5, maxSpan / Math.max(1, chars.length - 1));
+        const totalSpan = step * (chars.length - 1);
+        const baseCenter = isTop ? (90 + tiltDeg) : (-90 + tiltDeg);
+        doc.setFontSize(5.4);
+        chars.forEach((ch, idx) => {
+            const angleDeg = isTop
+                ? baseCenter + totalSpan / 2 - idx * step
+                : baseCenter - totalSpan / 2 + idx * step;
+            const rad = (angleDeg * Math.PI) / 180;
+            const x = cx + arcRadius * Math.cos(rad);
+            const y = cy - arcRadius * Math.sin(rad);
+            const rot = isTop ? angleDeg - 90 : angleDeg + 90;
+            doc.text(ch, x, y, { angle: rot, align: 'center', baseline: 'middle' });
+        });
+    };
+
+    drawArc(topText, true);
+    drawArc(bottomText, false);
+
+    const bannerW = radius * 2.18;
+    const bannerH = 7.4;
+    const bx = cx - bannerW / 2;
+    const by = cy - bannerH / 2;
+
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(r, g, b);
+    doc.setLineWidth(0.65);
+    doc.rect(bx, by, bannerW, bannerH, 'FD');
+
+    doc.setLineWidth(0.25);
+    doc.rect(bx + 0.7, by + 0.7, bannerW - 1.4, bannerH - 1.4, 'S');
+
+    let fontSize = 8.8;
+    doc.setFont('Roboto', 'bold');
+    doc.setFontSize(fontSize);
+    while (fontSize > 4.8 && doc.getTextWidth(centerText) > bannerW - 3.6) {
+        fontSize -= 0.4;
+        doc.setFontSize(fontSize);
+    }
+    doc.setTextColor(r, g, b);
+    doc.text(centerText, cx, cy + 0.3, { align: 'center', baseline: 'middle' });
+
+    if (doc.GState) doc.setGState(new doc.GState({ opacity: 1.0 }));
+    doc.restoreGraphicsState();
+};
+
 const Dashboard = () => {
     const { logout, user, selectedBusiness } = useContext(AuthContext);
+    const { display } = useDisplay();
     const {
         rawSales, rawExpenses, rawReceivables,
         metrics: financialMetrics,
@@ -458,174 +569,544 @@ const Dashboard = () => {
 
     const handleExport = async () => {
         if (!financialMetrics.hasRealData) return;
-        
-        // Helper to strip weird unicode spaces from currency for jsPDF
-        const pdfFormatCurrency = (val) => {
-            if (val === undefined || val === null) return '';
-            return formatCurrency(val).replace(/[\s\u00A0\u202F]/g, '');
-        };
-        
-        const doc = new jsPDF();
-        
-        // --- 1. EMBED UNICODE FONT (ROBOTO) FOR RUPEE SYMBOL ---
+
+        const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+        const pageW = doc.internal.pageSize.getWidth();
+        const pageH = doc.internal.pageSize.getHeight();
+        const margin = 14;
+        const contentW = pageW - margin * 2;
+
         try {
             doc.addFileToVFS('Roboto-Regular.ttf', robotoBase64);
             doc.addFont('Roboto-Regular.ttf', 'Roboto', 'normal');
-            doc.setFont('Roboto');
+            doc.addFont('Roboto-Regular.ttf', 'Roboto', 'bold');
+            doc.setFont('Roboto', 'normal');
         } catch (e) {
-            console.error("Could not load Unicode font, falling back to default.", e);
+            console.error('Could not load Unicode font:', e);
         }
 
-        const companyName = selectedBusiness?.name || 'Cashly Intelligence';
-        
-        // --- PAGE 1: EXECUTIVE SUMMARY (THE DIAGNOSIS) ---
-        // Header
-        doc.setFillColor(30, 41, 59); // Slate-800
-        doc.rect(0, 0, doc.internal.pageSize.width, 35, 'F');
-        
-        doc.setFontSize(22);
-        doc.setTextColor(255, 255, 255);
-        // If Roboto is loaded, use it, else fallback
-        doc.text(`${companyName}`, 14, 20);
-        
-        doc.setFontSize(11);
-        doc.setTextColor(200, 200, 200);
-        doc.text(`Financial Health Report`, 14, 28);
-        doc.text(`Date: ${formatDate(new Date())}`, doc.internal.pageSize.width - 14, 28, { align: 'right' });
-        
-        let currentY = 48;
+        const activeCurrency = display?.currency || 'INR';
+        const activeDateFormat = display?.dateFormat || 'DD/MM/YYYY';
+        const fmt = (val) => formatPDFCurrency(val, activeCurrency);
+        const fmtDate = (d) => formatPDFDate(d, activeDateFormat);
+        const issueDateStr = fmtDate(new Date());
 
-        // Vitals (KPIs)
-        doc.setFontSize(14);
-        doc.setTextColor(15, 23, 42); // Slate-900
-        doc.text('I. Financial Vitals (Selected Period)', 14, currentY);
-        
+        const loggedInUserName =
+            user?.user_metadata?.full_name ||
+            user?.user_metadata?.name ||
+            user?.email?.split('@')[0] ||
+            'Account User';
+        const rawOwner =
+            selectedBusiness?.owner_name ||
+            selectedBusiness?.ownerName ||
+            selectedBusiness?.owner ||
+            loggedInUserName;
+        const businessOwnerName = String(rawOwner).trim().toUpperCase();
+
+        const periodLabel =
+            dateRange === 'all' ? 'All Time' :
+            dateRange === 'month' ? 'This Month' :
+            dateRange === '90d' ? 'Past 90 Days' : 'Past 30 Days';
+
+        const currencyDisplay = activeCurrency === 'INR' ? 'INR (₹)' : `${activeCurrency} ($)`;
+
+        const ensureSpace = (neededMm, y) => {
+            if (y + neededMm > pageH - 22) {
+                doc.addPage();
+                return 20;
+            }
+            return y;
+        };
+
+        const drawSectionHeading = (title, y) => {
+            const nextY = ensureSpace(24, y);
+            doc.setFont('Roboto', 'bold');
+            doc.setFontSize(11);
+            doc.setTextColor(15, 23, 42);
+            doc.text(title, margin, nextY);
+            doc.setDrawColor(226, 232, 240);
+            doc.setLineWidth(0.3);
+            doc.line(margin, nextY + 2, pageW - margin, nextY + 2);
+            return nextY + 6;
+        };
+
+        // A. Executive Banner & Document Control Header
+        doc.setFillColor(15, 23, 42);
+        doc.rect(0, 0, pageW, 28, 'F');
+
+        doc.setFont('Roboto', 'bold');
+        doc.setFontSize(18);
+        doc.setTextColor(255, 255, 255);
+        doc.text('CASHLY', margin, 13);
+
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(10);
+        doc.setTextColor(203, 213, 225);
+        doc.text('FINANCIAL HEALTH REPORT', margin, 21);
+
+        const badgeW = 28;
+        const badgeX = pageW - margin - badgeW;
+        doc.setFillColor(30, 41, 59);
+        doc.setDrawColor(71, 85, 105);
+        doc.setLineWidth(0.3);
+        doc.roundedRect(badgeX, 9.5, badgeW, 7, 2, 2, 'FD');
+        doc.setFont('Roboto', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor(248, 250, 252);
+        doc.text('CONFIDENTIAL', badgeX + badgeW / 2, 14.1, { align: 'center' });
+
         autoTable(doc, {
-            startY: currentY + 4,
-            head: [['Indicator', 'Status', 'Value']],
+            startY: 32,
+            margin: { left: margin, right: margin },
             body: [
-                ['Total Revenue', 'Healthy', pdfFormatCurrency(financialMetrics.totalRevenue)],
-                ['Total Expenses', 'Monitored', pdfFormatCurrency(financialMetrics.totalExpenses)],
-                ['Net Profit', financialMetrics.netProfit >= 0 ? 'Positive' : 'Negative', pdfFormatCurrency(financialMetrics.netProfit)],
-                ['Profit Margin', financialMetrics.profitMargin > 0 ? 'Healthy' : 'Critical', `${financialMetrics.profitMargin}%`]
+                [
+                    `Business Owner: ${businessOwnerName}`,
+                    `Account: ${loggedInUserName}`,
+                    `Reporting Period: ${periodLabel}`
+                ],
+                [
+                    `Date of Issue: ${issueDateStr}`,
+                    `Accounting Basis: Cash & Accrual Split (SSOT)`,
+                    `Base Currency: ${currencyDisplay}`
+                ]
             ],
             theme: 'grid',
-            headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255], fontStyle: 'bold', font: 'Roboto' },
-            styles: { font: 'Roboto', fontSize: 10, cellPadding: 5 },
-            columnStyles: { 
-                0: { fontStyle: 'bold', cellWidth: 80 },
-                1: { cellWidth: 40 },
-                2: { halign: 'right' } 
-            }
+            styles: {
+                font: 'Roboto',
+                fontStyle: 'normal',
+                fontSize: 8,
+                cellPadding: 2.5,
+                textColor: [51, 65, 85],
+                lineColor: [226, 232, 240],
+                lineWidth: 0.25,
+                fillColor: [248, 250, 252]
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
         });
 
-        currentY = doc.lastAutoTable.finalY + 12;
+        let currentY = doc.lastAutoTable.finalY + 6;
 
-        doc.setFontSize(14);
+        // B. Executive Diagnosis Callout Box
+        const projected30 = forecast?.data?.[forecast.data.length - 1]?.predictedCashBalance ?? financialMetrics.cashBalance;
+        const rev = financialMetrics.totalRevenue || 0;
+        const exp = financialMetrics.totalExpenses || 0;
+        const net = financialMetrics.netProfit || 0;
+        const marginPct = financialMetrics.profitMargin || 0;
+        const diagSentences = [
+            `For ${periodLabel}, net profit stands at ${fmt(net)} (${marginPct}% operating margin) on ${fmt(rev)} revenue and ${fmt(exp)} expenses.`,
+            `Current cash balance is ${fmt(financialMetrics.cashBalance)} with ${financialMetrics.runwayDays} days of runway (30-day projection: ${fmt(projected30)}).`,
+            financialMetrics.overdueCount > 0
+                ? `Receivables exposure includes ${financialMetrics.overdueCount} overdue invoice(s) totalling ${fmt(financialMetrics.overdueTotal)} requiring follow-up.`
+                : `No overdue receivables are currently flagged across active client accounts.`
+        ].join(' ');
+
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(8.5);
+        const diagLines = doc.splitTextToSize(diagSentences, contentW - 10);
+        const boxH = Math.max(18, diagLines.length * 4.2 + 10);
+
+        doc.setFillColor(248, 250, 252);
+        doc.setDrawColor(226, 232, 240);
+        doc.setLineWidth(0.3);
+        doc.rect(margin, currentY, contentW, boxH, 'FD');
+        doc.setFillColor(15, 23, 42);
+        doc.rect(margin, currentY, 1.8, boxH, 'F');
+
+        doc.setFont('Roboto', 'bold');
+        doc.setFontSize(8.5);
         doc.setTextColor(15, 23, 42);
-        doc.text('II. Prognosis & Runway', 14, currentY);
+        doc.text('EXECUTIVE DIAGNOSIS', margin + 5, currentY + 5.5);
+
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(51, 65, 85);
+        doc.text(diagLines, margin + 5, currentY + 10.5);
+
+        currentY += boxH + 8;
+
+        // C. Section I — Statement of Financial Vitals
+        currentY = drawSectionHeading('I. Statement of Financial Vitals', currentY);
+        const pctOfRev = (v) => (rev > 0 ? `${((v / rev) * 100).toFixed(1)}%` : '—');
 
         autoTable(doc, {
-            startY: currentY + 4,
-            head: [['Metric', 'Observation']],
+            startY: currentY,
+            margin: { left: margin, right: margin },
+            head: [['Indicator', 'Status', '% of Revenue', 'Value']],
             body: [
-                ['Current Cash Balance', pdfFormatCurrency(financialMetrics.cashBalance)],
-                ['Estimated Cash Runway', `${financialMetrics.runwayDays} Days`],
-                ['Daily Burn Rate', pdfFormatCurrency(financialMetrics.dailyBurn) + ' / day']
+                ['Total Revenue', rev > 0 ? 'Healthy' : 'No Inflow', rev > 0 ? '100.0%' : '—', fmt(rev)],
+                ['Total Expenses', 'Monitored', pctOfRev(exp), fmt(exp)],
+                ['Net Profit', net >= 0 ? 'Positive' : 'Negative', pctOfRev(net), fmt(net)],
+                ['Operating Profit Margin', marginPct > 0 ? 'Healthy' : 'Critical', '—', `${marginPct}%`]
             ],
-            theme: 'plain',
-            styles: { font: 'Roboto', fontSize: 10, cellPadding: 4, textColor: [50, 50, 50] },
-            columnStyles: { 
-                0: { fontStyle: 'bold', cellWidth: 80, textColor: [15, 23, 42] },
-                1: { halign: 'right' }
-            }
+            theme: 'striped',
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 66 },
+                1: { cellWidth: 36 },
+                2: { halign: 'right', cellWidth: 36 },
+                3: { halign: 'right', cellWidth: 44 }
+            },
+            didParseCell: (data) => {
+                if (data.section === 'body' && data.column.index === 1) {
+                    const v = data.cell.raw;
+                    if (v === 'Healthy' || v === 'Positive') data.cell.styles.textColor = [5, 150, 105];
+                    else if (v === 'Monitored') data.cell.styles.textColor = [217, 119, 6];
+                    else data.cell.styles.textColor = [220, 38, 38];
+                }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
         });
 
-        currentY = doc.lastAutoTable.finalY + 12;
+        currentY = doc.lastAutoTable.finalY + 8;
 
-        // Warning Signs (Anomalies)
-        doc.setFontSize(14);
-        doc.setTextColor(15, 23, 42);
-        doc.text('III. Warning Signs & Anomalies', 14, currentY);
+        // D. Section II — Liquidity Prognosis & 30-Day Cash Forecast
+        currentY = drawSectionHeading('II. Liquidity Prognosis & 30-Day Cash Forecast', currentY);
+        const reserveTarget = monthlyGoal?.target > 0 ? monthlyGoal.target : Math.round(financialMetrics.dailyBurn * 45);
+        const reserveGap = Math.max(0, reserveTarget - financialMetrics.cashBalance);
+        const fundedPct = reserveTarget > 0 ? Math.min(100, Math.round((financialMetrics.cashBalance / reserveTarget) * 100)) : 100;
 
-        if (anomalies.length > 0) {
-            const anomalyBody = anomalies.map(a => [
-                a.type === 'expense_spike' ? 'Expense Spike' : 'Unusual Activity',
-                a.message,
-                a.amount ? pdfFormatCurrency(a.amount) : 'N/A'
+        autoTable(doc, {
+            startY: currentY,
+            margin: { left: margin, right: margin },
+            head: [['Liquidity Metric', 'Assessment / Basis', 'Value']],
+            body: [
+                ['Current Cash Balance', 'All-time cumulative inflows minus outflows', fmt(financialMetrics.cashBalance)],
+                ['30-Day Projected Cash Balance', 'Trailing 90-day velocity forecast engine', fmt(projected30)],
+                ['Dynamic Reserve Target', `${fundedPct}% funded against target benchmark`, fmt(reserveTarget)],
+                ['Reserve Gap to Target', reserveGap > 0 ? 'Additional liquidity buffer required' : 'Target reserve fully funded', fmt(reserveGap)],
+                ['Estimated Cash Runway', 'Based on trailing 30-day rolling daily burn', `${financialMetrics.runwayDays} Days`],
+                ['Rolling Daily Burn Rate', 'Last 30 days expenses / 30', `${fmt(financialMetrics.dailyBurn)} / day`]
+            ],
+            theme: 'striped',
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 62 },
+                1: { cellWidth: 76, textColor: [100, 116, 139] },
+                2: { halign: 'right', cellWidth: 44 }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
+        });
+
+        currentY = doc.lastAutoTable.finalY + 8;
+
+        // E. Section III — Operating Expense Structure
+        currentY = drawSectionHeading('III. Operating Expense Structure', currentY);
+        const expSource = financialMetrics.filteredExpenses || [];
+        const catTotals = {};
+        expSource.forEach(e => {
+            const cat = (e.category || e.description || 'General').trim();
+            catTotals[cat] = (catTotals[cat] || 0) + (Number(e.amount) || 0);
+        });
+        const sortedCats = Object.entries(catTotals).sort((a, b) => b[1] - a[1]);
+        const topCats = sortedCats.slice(0, 6);
+        const otherTotal = sortedCats.slice(6).reduce((s, [, v]) => s + v, 0);
+        if (otherTotal > 0) topCats.push(['Other Operating', otherTotal]);
+
+        const expRows = topCats.length > 0
+            ? topCats.map(([cat, amt]) => [
+                cat,
+                'Operating',
+                exp > 0 ? `${((amt / exp) * 100).toFixed(1)}%` : '0.0%',
+                fmt(amt)
+            ])
+            : [['No Period Expenses Recorded', 'Operating', '0.0%', fmt(0)]];
+
+        autoTable(doc, {
+            startY: currentY,
+            margin: { left: margin, right: margin },
+            head: [['Expense Category', 'Cost Type', '% of Total Expenses', 'Amount']],
+            body: expRows,
+            foot: [['Total Operating Expenses', '', exp > 0 ? '100.0%' : '0.0%', fmt(exp)]],
+            theme: 'striped',
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 66 },
+                1: { cellWidth: 36 },
+                2: { halign: 'right', cellWidth: 36 },
+                3: { halign: 'right', cellWidth: 44 }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
+        });
+
+        currentY = doc.lastAutoTable.finalY + 8;
+
+        // F. Section IV — Risk Register & Warning Signs
+        currentY = drawSectionHeading('IV. Risk Register & Warning Signs', currentY);
+        const riskRows = [];
+        if (financialMetrics.overdueCount > 0) {
+            riskRows.push([
+                'HIGH',
+                'Overdue Receivables',
+                `${financialMetrics.overdueCount} invoice(s) past expected payment date`,
+                fmt(financialMetrics.overdueTotal)
             ]);
-            autoTable(doc, {
-                startY: currentY + 4,
-                head: [['Flag Type', 'Description', 'Impact']],
-                body: anomalyBody,
-                theme: 'grid',
-                headStyles: { fillColor: [225, 29, 72], textColor: [255, 255, 255], font: 'Roboto' }, // Rose-600
-                styles: { font: 'Roboto', fontSize: 10, cellPadding: 5 },
-                columnStyles: { 
-                    2: { halign: 'right' } 
-                }
-            });
-            currentY = doc.lastAutoTable.finalY + 12;
-        } else {
-            doc.setFontSize(10);
-            doc.setTextColor(16, 185, 129); // Emerald-500
-            doc.text('No critical warning signs or anomalies detected. Operations appear stable.', 14, currentY + 6);
-            currentY += 15;
+        }
+        if (financialMetrics.runwayDays < 30) {
+            riskRows.push([
+                'CRITICAL',
+                'Low Cash Runway',
+                `Projected runway is ${financialMetrics.runwayDays} days at current burn`,
+                fmt(financialMetrics.dailyBurn) + '/day'
+            ]);
+        }
+        anomalies.forEach(a => {
+            if (a.id === 'overdue' || a.id === 'low-cash') return;
+            riskRows.push([
+                a.severity === 'danger' ? 'HIGH' : a.severity === 'warning' ? 'MEDIUM' : 'INFO',
+                a.title || 'Anomaly',
+                a.message || '',
+                a.amount ? fmt(a.amount) : '—'
+            ]);
+        });
+        if (riskRows.length === 0) {
+            riskRows.push(['LOW', 'No Critical Anomalies Detected', 'Operations and liquidity indicators remain stable.', fmt(0)]);
         }
 
-        // --- PAGE 2: COMPREHENSIVE LEDGER ---
-        doc.addPage();
-        currentY = 20;
+        autoTable(doc, {
+            startY: currentY,
+            margin: { left: margin, right: margin },
+            head: [['Severity', 'Risk / Anomaly Type', 'Observation', 'Financial Impact']],
+            body: riskRows,
+            theme: 'striped',
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 24 },
+                1: { cellWidth: 44 },
+                2: { cellWidth: 74 },
+                3: { halign: 'right', cellWidth: 40 }
+            },
+            didParseCell: (data) => {
+                if (data.section === 'body' && data.column.index === 0) {
+                    const s = data.cell.raw;
+                    if (s === 'CRITICAL' || s === 'HIGH') data.cell.styles.textColor = [220, 38, 38];
+                    else if (s === 'MEDIUM') data.cell.styles.textColor = [217, 119, 6];
+                    else data.cell.styles.textColor = [5, 150, 105];
+                }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
+        });
 
-        doc.setFontSize(14);
-        doc.setTextColor(15, 23, 42);
-        doc.text('IV. Comprehensive Transaction Ledger', 14, currentY);
-        
-        doc.setFontSize(9);
-        doc.setTextColor(100, 100, 100);
-        doc.text('A complete record of all processed financial activities.', 14, currentY + 5);
+        currentY = doc.lastAutoTable.finalY + 8;
 
-        // Combine all raw data and sort by date descending
+        // G. Section V — Prioritized Executive Action Plan
+        currentY = drawSectionHeading('V. Prioritized Executive Action Plan', currentY);
+        const topCatName = topCats[0]?.[0] || 'Operating Expenses';
+        const topCatAmt = topCats[0]?.[1] || exp;
+        const actionRows = [
+            [
+                'P1',
+                financialMetrics.overdueCount > 0
+                    ? `Collect ${financialMetrics.overdueCount} overdue invoice(s) immediately`
+                    : 'Maintain proactive receivables follow-up cadence',
+                'Due Payers Hub',
+                financialMetrics.overdueCount > 0 ? `+${fmt(financialMetrics.overdueTotal)} Inflow` : fmt(financialMetrics.pendingTotal)
+            ],
+            [
+                'P2',
+                reserveGap > 0
+                    ? `Close reserve gap to reach ${fmt(reserveTarget)} target buffer`
+                    : financialMetrics.runwayDays < 45
+                        ? 'Extend cash runway above 45-day safety threshold'
+                        : 'Preserve surplus liquidity above reserve benchmark',
+                'Cash Reserves',
+                reserveGap > 0 ? `${fmt(reserveGap)} Gap` : `${financialMetrics.runwayDays} Days Runway`
+            ],
+            [
+                'P3',
+                `Audit and reduce ${topCatName} spending by 10%`,
+                topCatName,
+                `+${fmt(Math.round(topCatAmt * 0.1))} Saved`
+            ]
+        ];
+
+        autoTable(doc, {
+            startY: currentY,
+            margin: { left: margin, right: margin },
+            head: [['Priority', 'Recommended Action', 'Target Area', 'Expected Liquidity Impact']],
+            body: actionRows,
+            theme: 'striped',
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 18 },
+                1: { cellWidth: 82 },
+                2: { cellWidth: 38 },
+                3: { halign: 'right', cellWidth: 44 }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
+        });
+
+        currentY = doc.lastAutoTable.finalY + 8;
+
+        // H. Section VI — Curated Recent Transaction Ledger
+        if (pageH - currentY < 70) {
+            doc.addPage();
+            currentY = 20;
+        }
+        currentY = drawSectionHeading('VI. Curated Recent Transaction Ledger', currentY);
+
         const allTxns = [
             ...rawSales.map(s => ({ ...s, txnType: 'Revenue' })),
             ...rawExpenses.map(e => ({ ...e, txnType: 'Expense' }))
-        ].sort((a, b) => new Date(b.date) - new Date(a.date));
+        ].sort((a, b) => new Date(toISO(b.date) || b.date) - new Date(toISO(a.date) || a.date));
 
-        const ledgerBody = allTxns.map(t => [
-            formatDate(t.date),
-            t.description || t.customer || t.vendor || 'Unknown',
-            t.txnType,
-            pdfFormatCurrency(t.amount)
+        const recent25 = allTxns.slice(0, 25);
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        doc.text(`Showing ${recent25.length} most recent entries out of ${allTxns.length} total processed transactions.`, margin, currentY);
+        currentY += 4;
+
+        const ledgerBody = recent25.map(t => [
+            fmtDate(t.date),
+            t.description || t.customer || t.vendor || 'Transaction',
+            t.txnType === 'Expense' ? (t.category || 'Expense') : 'Revenue',
+            `${t.txnType === 'Revenue' ? '+' : '-'}${fmt(Math.abs(Number(t.amount) || 0))}`
         ]);
 
         autoTable(doc, {
-            startY: currentY + 9,
+            startY: currentY,
+            margin: { left: margin, right: margin },
             head: [['Date', 'Description', 'Category', 'Amount']],
             body: ledgerBody,
             theme: 'striped',
-            headStyles: { fillColor: [79, 70, 229], textColor: [255, 255, 255], font: 'Roboto' },
-            styles: { font: 'Roboto', fontSize: 9, cellPadding: 4 },
-            columnStyles: { 
-                2: { fontStyle: 'italic' },
-                3: { halign: 'right' } 
+            headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8, cellPadding: 3, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            alternateRowStyles: { fillColor: [248, 250, 252] },
+            columnStyles: {
+                0: { cellWidth: 28 },
+                1: { cellWidth: 74 },
+                2: { cellWidth: 38 },
+                3: { halign: 'right', cellWidth: 42 }
             },
-            didParseCell: function(data) {
+            didParseCell: (data) => {
                 if (data.section === 'body' && data.column.index === 3) {
-                    if (data.row.raw[2] === 'Revenue') data.cell.styles.textColor = [16, 185, 129];
-                    if (data.row.raw[2] === 'Expense') data.cell.styles.textColor = [225, 29, 72];
+                    const txt = String(data.cell.raw || '');
+                    if (txt.startsWith('+')) data.cell.styles.textColor = [5, 150, 105];
+                    else if (txt.startsWith('-')) data.cell.styles.textColor = [220, 38, 38];
                 }
-            }
+            },
+            pageBreak: 'auto',
+            rowPageBreak: 'avoid'
         });
 
-        // --- GLOBAL FOOTER ---
-        const pageCount = doc.internal.getNumberOfPages();
-        for (let i = 1; i <= pageCount; i++) {
-            doc.setPage(i);
-            doc.setFontSize(8);
-            doc.setTextColor(150, 150, 150);
-            doc.text(`Confidential Financial Health Report | Powered by Cashly Intelligence | Page ${i} of ${pageCount}`, doc.internal.pageSize.width / 2, doc.internal.pageSize.height - 10, { align: 'center' });
+        currentY = doc.lastAutoTable.finalY + 8;
+
+        // I. Section VII — Basis of Preparation, Methodology & Executive Sign-Off
+        currentY = drawSectionHeading('VII. Basis of Preparation, Methodology & Executive Sign-Off', currentY);
+        const methodologyText =
+            'Methodology: Cash Balance reflects all-time cumulative sales minus expenses. Rolling Daily Burn Rate is computed from trailing 30-day expenses divided by 30. Cash Runway equals Cash Balance divided by Rolling Daily Burn Rate (floored at 0, capped at 999 when burn is zero). Disclaimer: This is an automated Cashly Intelligence management report generated from uploaded records and does not constitute an audited statutory financial statement or formal tax advice.';
+
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(8);
+        doc.setTextColor(100, 116, 139);
+        const methLines = doc.splitTextToSize(methodologyText, contentW);
+        if (currentY + methLines.length * 4 + 6 > pageH - 22) {
+            doc.addPage();
+            currentY = 20;
         }
-        
+        doc.text(methLines, margin, currentY);
+        currentY += methLines.length * 4 + 8;
+
+        if (pageH - currentY < 65) {
+            doc.addPage();
+            currentY = 24;
+        }
+
+        const lineY = currentY + 42;
+        const colW = contentW / 3;
+        const centers = [
+            margin + colW * 0.5,
+            margin + colW * 1.5,
+            margin + colW * 2.5
+        ];
+        const stampY = lineY - 22;
+
+        drawCircularStamp(doc, {
+            cx: centers[0],
+            cy: stampY,
+            radius: 18,
+            color: '#0F172A',
+            tiltDeg: -6,
+            topText: '★ CASHLY INTELLIGENCE ★',
+            centerText: 'CASHLY',
+            bottomText: 'OFFICIAL SEAL • VERIFIED'
+        });
+
+        drawCircularStamp(doc, {
+            cx: centers[1],
+            cy: stampY,
+            radius: 18,
+            color: '#1E3A8A',
+            tiltDeg: -8,
+            topText: '★ AUTHORIZED SIGNATORY ★',
+            centerText: businessOwnerName,
+            bottomText: `VERIFIED • ${issueDateStr}`
+        });
+
+        doc.setFont('Roboto', 'bold');
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        doc.text(issueDateStr, centers[2], lineY - 3, { align: 'center' });
+
+        doc.setDrawColor(148, 163, 184);
+        doc.setLineWidth(0.4);
+        centers.forEach(cx => {
+            doc.line(cx - 24, lineY, cx + 24, lineY);
+        });
+
+        const labels = [
+            ['Cashly Intelligence', 'Automated Financial Engine'],
+            [businessOwnerName, 'Business Owner & Signatory'],
+            ['Date of Issue', 'Report Verification Date']
+        ];
+        centers.forEach((cx, idx) => {
+            doc.setFont('Roboto', 'bold');
+            doc.setFontSize(8.5);
+            doc.setTextColor(15, 23, 42);
+            doc.text(labels[idx][0], cx, lineY + 5, { align: 'center' });
+
+            doc.setFont('Roboto', 'normal');
+            doc.setFontSize(7.5);
+            doc.setTextColor(100, 116, 139);
+            doc.text(labels[idx][1], cx, lineY + 9.5, { align: 'center' });
+        });
+
+        // J. Dynamic Footer on Every Page
+        const totalPages = doc.internal.getNumberOfPages();
+        for (let i = 1; i <= totalPages; i++) {
+            doc.setPage(i);
+            doc.setDrawColor(226, 232, 240);
+            doc.setLineWidth(0.3);
+            doc.line(margin, pageH - 14, pageW - margin, pageH - 14);
+
+            doc.setFont('Roboto', 'normal');
+            doc.setFontSize(7.5);
+            doc.setTextColor(100, 116, 139);
+            doc.text(
+                `Confidential Financial Health Report • ${loggedInUserName} • Powered by Cashly Intelligence`,
+                margin,
+                pageH - 9
+            );
+            doc.text(`Page ${i} of ${totalPages}`, pageW - margin, pageH - 9, { align: 'right' });
+        }
+
         doc.save(`Cashly_Health_Report_${new Date().toISOString().split('T')[0]}.pdf`);
     };
 
