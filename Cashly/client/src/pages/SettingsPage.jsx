@@ -488,6 +488,15 @@ const SettingsPage = () => {
                                             <Row label="Business Name" sublabel="Registered name">
                                                 <span className="text-sm font-semibold text-white/70">{selectedBusiness.name}</span>
                                             </Row>
+                                            <Row label="Business Owner Name" sublabel="Shown on PDF reports & signatory stamp">
+                                                <input
+                                                    type="text"
+                                                    value={display.businessOwnerName ?? ''}
+                                                    onChange={e => updateDisplay('businessOwnerName', e.target.value)}
+                                                    placeholder="YOGESHWARAN V"
+                                                    className="bg-black/40 border border-white/10 rounded-xl px-3 py-1.5 text-sm text-white placeholder-white/25 focus:outline-none focus:border-indigo-500/60 w-48 text-right"
+                                                />
+                                            </Row>
                                             <Row label="Business ID" sublabel="Unique database ID">
                                                 <span className="text-[11px] font-mono text-white/30 bg-white/5 px-2 py-1 rounded-lg">{selectedBusiness.id?.slice(0, 12)}…</span>
                                             </Row>

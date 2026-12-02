@@ -165,7 +165,7 @@ const hexToRgb = (hex) => {
     ];
 };
 
-const drawCircularStamp = (doc, { cx, cy, radius = 18, color = '#0F172A', tiltDeg = -6, topText = '', centerText = '', bottomText = '' }) => {
+const drawCircularStamp = (doc, { cx, cy, radius = 17, color = '#0F172A', tiltDeg = -6, topText = '', centerText = '', bottomText = '' }) => {
     const [r, g, b] = hexToRgb(color);
     doc.saveGraphicsState();
     if (doc.GState) doc.setGState(new doc.GState({ opacity: 0.95 }));
@@ -177,30 +177,29 @@ const drawCircularStamp = (doc, { cx, cy, radius = 18, color = '#0F172A', tiltDe
     doc.setLineWidth(0.9);
     doc.circle(cx, cy, radius, 'S');
     doc.setLineWidth(0.3);
-    doc.circle(cx, cy, radius - 1.5, 'S');
+    doc.circle(cx, cy, 15.6, 'S');
 
     doc.setLineDashPattern([1.2, 1.2], 0);
     doc.setLineWidth(0.3);
-    doc.circle(cx, cy, radius - 6.2, 'S');
+    doc.circle(cx, cy, 11.5, 'S');
     doc.setLineDashPattern([], 0);
 
-    const arcRadius = radius - 3.9;
+    const arcRadius = 13.6;
     const drawArc = (text, isTop) => {
         if (!text) return;
         const chars = text.split('');
-        const maxSpan = 148;
-        const step = Math.min(10.5, maxSpan / Math.max(1, chars.length - 1));
+        const maxSweep = 110;
+        const step = chars.length > 1 ? Math.min(9.5, maxSweep / (chars.length - 1)) : 0;
         const totalSpan = step * (chars.length - 1);
-        const baseCenter = isTop ? (90 + tiltDeg) : (-90 + tiltDeg);
-        doc.setFontSize(5.4);
+        doc.setFontSize(5.7);
         chars.forEach((ch, idx) => {
             const angleDeg = isTop
-                ? baseCenter + totalSpan / 2 - idx * step
-                : baseCenter - totalSpan / 2 + idx * step;
+                ? (-90 + tiltDeg) - totalSpan / 2 + idx * step
+                : (90 + tiltDeg) + totalSpan / 2 - idx * step;
             const rad = (angleDeg * Math.PI) / 180;
             const x = cx + arcRadius * Math.cos(rad);
-            const y = cy - arcRadius * Math.sin(rad);
-            const rot = isTop ? angleDeg - 90 : angleDeg + 90;
+            const y = cy + arcRadius * Math.sin(rad);
+            const rot = isTop ? (-90 - angleDeg) : (90 - angleDeg);
             doc.text(ch, x, y, { angle: rot, align: 'center', baseline: 'middle' });
         });
     };
@@ -208,28 +207,28 @@ const drawCircularStamp = (doc, { cx, cy, radius = 18, color = '#0F172A', tiltDe
     drawArc(topText, true);
     drawArc(bottomText, false);
 
-    const bannerW = radius * 2.18;
-    const bannerH = 7.4;
+    const bannerW = radius * 2 + 2;
+    const bannerH = 6.5;
     const bx = cx - bannerW / 2;
     const by = cy - bannerH / 2;
 
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(r, g, b);
-    doc.setLineWidth(0.65);
+    doc.setLineWidth(0.6);
     doc.rect(bx, by, bannerW, bannerH, 'FD');
 
     doc.setLineWidth(0.25);
-    doc.rect(bx + 0.7, by + 0.7, bannerW - 1.4, bannerH - 1.4, 'S');
+    doc.rect(bx + 0.65, by + 0.65, bannerW - 1.3, bannerH - 1.3, 'S');
 
-    let fontSize = 8.8;
+    let fontSize = 7.5;
     doc.setFont('Roboto', 'bold');
     doc.setFontSize(fontSize);
-    while (fontSize > 4.8 && doc.getTextWidth(centerText) > bannerW - 3.6) {
-        fontSize -= 0.4;
+    while (fontSize > 5.5 && doc.getTextWidth(centerText) > bannerW - 6) {
+        fontSize -= 0.25;
         doc.setFontSize(fontSize);
     }
     doc.setTextColor(r, g, b);
-    doc.text(centerText, cx, cy + 0.3, { align: 'center', baseline: 'middle' });
+    doc.text(centerText, cx, cy + 0.2, { align: 'center', baseline: 'middle' });
 
     if (doc.GState) doc.setGState(new doc.GState({ opacity: 1.0 }));
     doc.restoreGraphicsState();
@@ -600,7 +599,8 @@ const Dashboard = () => {
             selectedBusiness?.owner_name ||
             selectedBusiness?.ownerName ||
             selectedBusiness?.owner ||
-            loggedInUserName;
+            display?.businessOwnerName ||
+            'YOGESHWARAN V';
         const businessOwnerName = String(rawOwner).trim().toUpperCase();
 
         const periodLabel =
@@ -608,7 +608,13 @@ const Dashboard = () => {
             dateRange === 'month' ? 'This Month' :
             dateRange === '90d' ? 'Past 90 Days' : 'Past 30 Days';
 
-        const currencyDisplay = activeCurrency === 'INR' ? 'INR (₹)' : `${activeCurrency} ($)`;
+        const CURRENCY_LABELS = {
+            INR: 'INR (₹)',
+            USD: 'USD ($)',
+            EUR: 'EUR (€)',
+            GBP: 'GBP (£)',
+        };
+        const currencyDisplay = CURRENCY_LABELS[activeCurrency] || activeCurrency;
 
         const ensureSpace = (neededMm, y) => {
             if (y + neededMm > pageH - 22) {
@@ -671,6 +677,7 @@ const Dashboard = () => {
                 ]
             ],
             theme: 'grid',
+            showFoot: 'lastPage',
             styles: {
                 font: 'Roboto',
                 fontStyle: 'normal',
@@ -740,6 +747,7 @@ const Dashboard = () => {
                 ['Operating Profit Margin', marginPct > 0 ? 'Healthy' : 'Critical', '—', `${marginPct}%`]
             ],
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -782,6 +790,7 @@ const Dashboard = () => {
                 ['Rolling Daily Burn Rate', 'Last 30 days expenses / 30', `${fmt(financialMetrics.dailyBurn)} / day`]
             ],
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -797,6 +806,10 @@ const Dashboard = () => {
         currentY = doc.lastAutoTable.finalY + 8;
 
         // E. Section III — Operating Expense Structure
+        if (pageH - currentY - 18 < 55) {
+            doc.addPage();
+            currentY = 20;
+        }
         currentY = drawSectionHeading('III. Operating Expense Structure', currentY);
         const expSource = financialMetrics.filteredExpenses || [];
         const catTotals = {};
@@ -825,6 +838,7 @@ const Dashboard = () => {
             body: expRows,
             foot: [['Total Operating Expenses', '', exp > 0 ? '100.0%' : '0.0%', fmt(exp)]],
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
@@ -879,6 +893,7 @@ const Dashboard = () => {
             head: [['Severity', 'Risk / Anomaly Type', 'Observation', 'Financial Impact']],
             body: riskRows,
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -939,6 +954,7 @@ const Dashboard = () => {
             head: [['Priority', 'Recommended Action', 'Target Area', 'Expected Liquidity Impact']],
             body: actionRows,
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8.5, cellPadding: 3.5, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -986,6 +1002,7 @@ const Dashboard = () => {
             head: [['Date', 'Description', 'Category', 'Amount']],
             body: ledgerBody,
             theme: 'striped',
+            showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
             styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8, cellPadding: 3, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
@@ -1024,7 +1041,7 @@ const Dashboard = () => {
         doc.text(methLines, margin, currentY);
         currentY += methLines.length * 4 + 8;
 
-        if (pageH - currentY < 65) {
+        if (pageH - currentY - 18 < 68) {
             doc.addPage();
             currentY = 24;
         }
@@ -1041,10 +1058,10 @@ const Dashboard = () => {
         drawCircularStamp(doc, {
             cx: centers[0],
             cy: stampY,
-            radius: 18,
+            radius: 17,
             color: '#0F172A',
             tiltDeg: -6,
-            topText: '★ CASHLY INTELLIGENCE ★',
+            topText: 'CASHLY INTELLIGENCE',
             centerText: 'CASHLY',
             bottomText: 'OFFICIAL SEAL • VERIFIED'
         });
@@ -1052,10 +1069,10 @@ const Dashboard = () => {
         drawCircularStamp(doc, {
             cx: centers[1],
             cy: stampY,
-            radius: 18,
+            radius: 17,
             color: '#1E3A8A',
             tiltDeg: -8,
-            topText: '★ AUTHORIZED SIGNATORY ★',
+            topText: 'AUTHORIZED SIGNATORY',
             centerText: businessOwnerName,
             bottomText: `VERIFIED • ${issueDateStr}`
         });
@@ -1100,7 +1117,7 @@ const Dashboard = () => {
             doc.setFontSize(7.5);
             doc.setTextColor(100, 116, 139);
             doc.text(
-                `Confidential Financial Health Report • ${loggedInUserName} • Powered by Cashly Intelligence`,
+                `Confidential Financial Health Report  •  ${loggedInUserName}  •  Powered by Cashly Intelligence`,
                 margin,
                 pageH - 9
             );

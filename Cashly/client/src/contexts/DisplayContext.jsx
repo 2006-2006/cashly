@@ -8,6 +8,7 @@ const DEFAULT_DISPLAY = {
     compactNumbers: true,
     animations: true,
     theme: 'dark',
+    businessOwnerName: 'YOGESHWARAN V',
 };
 
 const THEME_BG = {
