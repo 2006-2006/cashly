@@ -128,13 +128,15 @@ const itemVariants = {
 
 const formatPDFCurrency = (amount, currency = 'INR') => {
     const num = Number(amount) || 0;
+    const absVal = Math.abs(num);
     const locale = currency === 'INR' ? 'en-IN' : 'en-US';
-    return new Intl.NumberFormat(locale, {
+    const formatted = new Intl.NumberFormat(locale, {
         style: 'currency',
         currency,
         minimumFractionDigits: 0,
         maximumFractionDigits: 0,
-    }).format(num).replace(/[\u00A0\u202F]/g, '');
+    }).format(absVal).replace(/[\u00A0\u202F]/g, '');
+    return num < 0 ? `-${formatted}` : formatted;
 };
 
 const formatPDFDate = (dateInput, dateFormat = 'DD/MM/YYYY') => {
@@ -165,7 +167,7 @@ const hexToRgb = (hex) => {
     ];
 };
 
-const drawCircularStamp = (doc, { cx, cy, radius = 17, color = '#0F172A', tiltDeg = -6, topText = '', centerText = '', bottomText = '' }) => {
+const drawCircularStamp = (doc, { cx, cy, radius = 14, color = '#0F172A', tiltDeg = -6, topText = '', centerText = '', bottomText = '' }) => {
     const [r, g, b] = hexToRgb(color);
     doc.saveGraphicsState();
     if (doc.GState) doc.setGState(new doc.GState({ opacity: 0.95 }));
@@ -174,24 +176,24 @@ const drawCircularStamp = (doc, { cx, cy, radius = 17, color = '#0F172A', tiltDe
     doc.setTextColor(r, g, b);
     doc.setFont('Roboto', 'bold');
 
-    doc.setLineWidth(0.9);
+    doc.setLineWidth(0.75);
     doc.circle(cx, cy, radius, 'S');
-    doc.setLineWidth(0.3);
-    doc.circle(cx, cy, 15.6, 'S');
+    doc.setLineWidth(0.25);
+    doc.circle(cx, cy, radius * 0.91, 'S');
 
-    doc.setLineDashPattern([1.2, 1.2], 0);
-    doc.setLineWidth(0.3);
-    doc.circle(cx, cy, 11.5, 'S');
+    doc.setLineDashPattern([1.0, 1.0], 0);
+    doc.setLineWidth(0.25);
+    doc.circle(cx, cy, radius * 0.67, 'S');
     doc.setLineDashPattern([], 0);
 
-    const arcRadius = 13.6;
+    const arcRadius = radius * 0.79;
     const drawArc = (text, isTop) => {
         if (!text) return;
         const chars = text.split('');
         const maxSweep = 110;
         const step = chars.length > 1 ? Math.min(9.5, maxSweep / (chars.length - 1)) : 0;
         const totalSpan = step * (chars.length - 1);
-        doc.setFontSize(5.7);
+        doc.setFontSize(4.9);
         chars.forEach((ch, idx) => {
             const angleDeg = isTop
                 ? (-90 + tiltDeg) - totalSpan / 2 + idx * step
@@ -208,23 +210,23 @@ const drawCircularStamp = (doc, { cx, cy, radius = 17, color = '#0F172A', tiltDe
     drawArc(bottomText, false);
 
     const bannerW = radius * 2 + 2;
-    const bannerH = 6.5;
+    const bannerH = 5.4;
     const bx = cx - bannerW / 2;
     const by = cy - bannerH / 2;
 
     doc.setFillColor(255, 255, 255);
     doc.setDrawColor(r, g, b);
-    doc.setLineWidth(0.6);
+    doc.setLineWidth(0.5);
     doc.rect(bx, by, bannerW, bannerH, 'FD');
 
-    doc.setLineWidth(0.25);
-    doc.rect(bx + 0.65, by + 0.65, bannerW - 1.3, bannerH - 1.3, 'S');
+    doc.setLineWidth(0.2);
+    doc.rect(bx + 0.55, by + 0.55, bannerW - 1.1, bannerH - 1.1, 'S');
 
-    let fontSize = 7.5;
+    let fontSize = 6.8;
     doc.setFont('Roboto', 'bold');
     doc.setFontSize(fontSize);
-    while (fontSize > 5.5 && doc.getTextWidth(centerText) > bannerW - 6) {
-        fontSize -= 0.25;
+    while (fontSize > 4.6 && doc.getTextWidth(centerText) > bannerW - 5) {
+        fontSize -= 0.2;
         doc.setFontSize(fontSize);
     }
     doc.setTextColor(r, g, b);
@@ -1004,7 +1006,7 @@ const Dashboard = () => {
             theme: 'striped',
             showFoot: 'lastPage',
             headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], font: 'Roboto', fontStyle: 'bold', fontSize: 8.5 },
-            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 8, cellPadding: 3, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
+            styles: { font: 'Roboto', fontStyle: 'normal', fontSize: 7.8, cellPadding: { top: 1.6, right: 3, bottom: 1.6, left: 3 }, textColor: [51, 65, 85], lineColor: [226, 232, 240] },
             alternateRowStyles: { fillColor: [248, 250, 252] },
             columnStyles: {
                 0: { cellWidth: 28 },
@@ -1023,42 +1025,43 @@ const Dashboard = () => {
             rowPageBreak: 'avoid'
         });
 
-        currentY = doc.lastAutoTable.finalY + 8;
+        currentY = doc.lastAutoTable.finalY + 5;
 
-        // I. Section VII — Basis of Preparation, Methodology & Executive Sign-Off
-        currentY = drawSectionHeading('VII. Basis of Preparation, Methodology & Executive Sign-Off', currentY);
+        // I. Section VII — Basis of Preparation, Methodology & Executive Sign-Off (indivisible unit)
         const methodologyText =
             'Methodology: Cash Balance reflects all-time cumulative sales minus expenses. Rolling Daily Burn Rate is computed from trailing 30-day expenses divided by 30. Cash Runway equals Cash Balance divided by Rolling Daily Burn Rate (floored at 0, capped at 999 when burn is zero). Disclaimer: This is an automated Cashly Intelligence management report generated from uploaded records and does not constitute an audited statutory financial statement or formal tax advice.';
 
         doc.setFont('Roboto', 'normal');
-        doc.setFontSize(8);
-        doc.setTextColor(100, 116, 139);
+        doc.setFontSize(7.5);
         const methLines = doc.splitTextToSize(methodologyText, contentW);
-        if (currentY + methLines.length * 4 + 6 > pageH - 22) {
+        const section7Height = 8 + (methLines.length * 3.4) + 4 + 42;
+
+        if (currentY + section7Height > pageH - 18) {
             doc.addPage();
-            currentY = 20;
+            currentY = 18;
         }
+
+        currentY = drawSectionHeading('VII. Basis of Preparation, Methodology & Executive Sign-Off', currentY);
+
+        doc.setFont('Roboto', 'normal');
+        doc.setFontSize(7.5);
+        doc.setTextColor(100, 116, 139);
         doc.text(methLines, margin, currentY);
-        currentY += methLines.length * 4 + 8;
+        currentY += methLines.length * 3.4 + 4;
 
-        if (pageH - currentY - 18 < 68) {
-            doc.addPage();
-            currentY = 24;
-        }
-
-        const lineY = currentY + 42;
+        const lineY = currentY + 32;
         const colW = contentW / 3;
         const centers = [
             margin + colW * 0.5,
             margin + colW * 1.5,
             margin + colW * 2.5
         ];
-        const stampY = lineY - 22;
+        const stampY = lineY - 17;
 
         drawCircularStamp(doc, {
             cx: centers[0],
             cy: stampY,
-            radius: 17,
+            radius: 14,
             color: '#0F172A',
             tiltDeg: -6,
             topText: 'CASHLY INTELLIGENCE',
@@ -1069,7 +1072,7 @@ const Dashboard = () => {
         drawCircularStamp(doc, {
             cx: centers[1],
             cy: stampY,
-            radius: 17,
+            radius: 14,
             color: '#1E3A8A',
             tiltDeg: -8,
             topText: 'AUTHORIZED SIGNATORY',
@@ -1078,9 +1081,9 @@ const Dashboard = () => {
         });
 
         doc.setFont('Roboto', 'bold');
-        doc.setFontSize(11);
+        doc.setFontSize(10.5);
         doc.setTextColor(15, 23, 42);
-        doc.text(issueDateStr, centers[2], lineY - 3, { align: 'center' });
+        doc.text(issueDateStr, centers[2], lineY - 2.5, { align: 'center' });
 
         doc.setDrawColor(148, 163, 184);
         doc.setLineWidth(0.4);
@@ -1095,14 +1098,14 @@ const Dashboard = () => {
         ];
         centers.forEach((cx, idx) => {
             doc.setFont('Roboto', 'bold');
-            doc.setFontSize(8.5);
+            doc.setFontSize(8.2);
             doc.setTextColor(15, 23, 42);
-            doc.text(labels[idx][0], cx, lineY + 5, { align: 'center' });
+            doc.text(labels[idx][0], cx, lineY + 4, { align: 'center' });
 
             doc.setFont('Roboto', 'normal');
-            doc.setFontSize(7.5);
+            doc.setFontSize(7.2);
             doc.setTextColor(100, 116, 139);
-            doc.text(labels[idx][1], cx, lineY + 9.5, { align: 'center' });
+            doc.text(labels[idx][1], cx, lineY + 8, { align: 'center' });
         });
 
         // J. Dynamic Footer on Every Page
